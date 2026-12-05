@@ -1,4 +1,4 @@
-﻿// MikuMikuDesktopPerch のセリフファイルのひな形（Lines file template）
+﻿// MikuMikuPerch のセリフファイルのひな形（Lines file template）
 //
 // 使い方：このファイルをコピーして、キャラクターのモデルの PMX ファイルと同じ名前にします。
 //   例：モデルが Miku.pmx なら、このフォルダ（lines）に Miku.json として置きます。

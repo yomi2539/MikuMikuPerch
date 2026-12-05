@@ -42,4 +42,4 @@ GitHub の issue に、VMDファイルと、クレジット（お名前の表記
 
 ## 確かめ方
 
-自分で追加したものがどう扱われたか（前か後ろか、休むか移動するか）は、追加したときにログ（`%LOCALAPPDATA%\MikuMikuDesktopPerch\log.txt`）に書かれます。
+自分で追加したものがどう扱われたか（前か後ろか、休むか移動するか）は、追加したときにログ（`%LOCALAPPDATA%\MikuMikuPerch\log.txt`）に書かれます。

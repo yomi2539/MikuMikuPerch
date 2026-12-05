@@ -26,7 +26,7 @@
 
 ## 保存
 
-`%LOCALAPPDATA%\MikuMikuDesktopPerch\album\`
+`%LOCALAPPDATA%\MikuMikuPerch\album\`
 
 ```
 album\

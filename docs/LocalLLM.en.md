@@ -2,7 +2,7 @@
 
 [日本語](LocalLLM.md)
 
-MikuMikuDesktopPerch's "Talk" talks to an LLM server running on this computer. These are the steps to make Google's **Gemma 4 E4B** (Apache 2.0 license), which converses naturally in both Japanese and English, ready to use.
+MikuMikuPerch's "Talk" talks to an LLM server running on this computer. These are the steps to make Google's **Gemma 4 E4B** (Apache 2.0 license), which converses naturally in both Japanese and English, ready to use.
 
 There are two ways. Either one is enough.
 
@@ -54,7 +54,7 @@ Make `C:\LocalLLM\start-gemma.bat` with the following, and double-click it to st
 
 When the window shows `listening on http://127.0.0.1:18080`, it is ready. Open http://127.0.0.1:18080/health in a browser; if it shows `{"status":"ok"}`, it is running.
 
-### 4. Set up MikuMikuDesktopPerch
+### 4. Set up MikuMikuPerch
 
 1. Right-click the mascot → "Settings..." → Talking
 2. Enter `http://127.0.0.1:18080/v1` as the server
@@ -70,13 +70,13 @@ When the window shows `listening on http://127.0.0.1:18080`, it is ready. Open h
    ollama pull gemma4:e4b
    ```
 
-3. Under "Settings..." → Talking in MikuMikuDesktopPerch, check that the server is `http://127.0.0.1:11434/v1` (the default), pick `gemma4:e4b` from "Get list", and press OK
+3. Under "Settings..." → Talking in MikuMikuPerch, check that the server is `http://127.0.0.1:11434/v1` (the default), pick `gemma4:e4b` from "Get list", and press OK
 
 Ollama stays in the notification area and loads the model only when it is used. Left unused for a while, the model is unloaded from memory automatically.
 
 ## Notes
 
-- **Thinking before answering**: Gemma 4 may put out what it thinks before answering. In talks with the mascot this only slows replies, so MikuMikuDesktopPerch sends llama.cpp the setting to answer without thinking (`chat_template_kwargs.enable_thinking=false`). If the thinking still gets into the text as `<think>`…`</think>`, it is not shown in the bubble
+- **Thinking before answering**: Gemma 4 may put out what it thinks before answering. In talks with the mascot this only slows replies, so MikuMikuPerch sends llama.cpp the setting to answer without thinking (`chat_template_kwargs.enable_thinking=false`). If the thinking still gets into the text as `<think>`…`</think>`, it is not shown in the bubble
 - **Language**: the app asks the LLM to reply in the language chosen under Display → Language in the settings (Japanese or English). Gemma 4 E4B handles both
 - **Way of speaking**: under "Settings..." → Talking → "Persona...", you can write a name, personality and way of speaking for each model. Being concrete — how she refers to herself, favorite phrases, how she addresses you — makes it more convincing. The persona is sent every time she is talked to, so it must fit in the `-c` length above (`num_ctx` in Ollama) together with the instructions, memories and the recent conversation. At 4096, keep it to the essentials in a few hundred to a thousand characters (beyond it, the persona is the first thing lost)
 - **Long memory**: the same model is also used to write out things worth remembering after a talk pauses (just one query in the background, which does not get in the way of replies). Even E4B picks up likes, plans, pet names and the like well enough. What it remembered can be checked and deleted under "Settings..." → Talking → "Memory..."

@@ -1,7 +1,7 @@
 #include "Text.hpp"
-#include <windows.h>
+#include <QLocale>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     namespace
     {
@@ -12,7 +12,7 @@ namespace MikuMikuDesktopPerch
     {
         if(setting==L"ja")english=false;
         else if(setting==L"en")english=true;
-        else english=PRIMARYLANGID(GetUserDefaultUILanguage())!=LANG_JAPANESE;
+        else english=QLocale().language()!=QLocale::Japanese;
     }
 
     bool English(){return english;}

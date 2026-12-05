@@ -1,17 +1,21 @@
 #define NOMINMAX
 #include "VoicevoxCore.hpp"
 #include "Text.hpp"
-#include "HttpJson.hpp"
-#include <windows.h>
+#include "qt/services/CharacterData.hpp"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLibrary>
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <set>
 
-namespace MikuMikuDesktopPerch::VoicevoxCore
+namespace MikuMikuPerch::VoicevoxCore
 {
-    using namespace Net;
+
 
     namespace
     {
@@ -44,7 +48,14 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
             void (*wavFree)(std::uint8_t*);
         };
 
-        std::string Path8(const std::filesystem::path& p){return Utf8(p.wstring());}
+        std::string Path8(const std::filesystem::path& p){return QString::fromStdU16String(p.u16string()).toUtf8().toStdString();}
+#ifdef Q_OS_WIN
+        constexpr const char* CoreName="voicevox_core.dll";
+        constexpr const char* RuntimeName="voicevox_onnxruntime.dll";
+#else
+        constexpr const char* CoreName="libvoicevox_core.so";
+        constexpr const char* RuntimeName="libvoicevox_onnxruntime.so";
+#endif
 
         // The Open JTalk dictionary: in the CORE package's dict folder, or where VOICEVOX's
         // engine keeps it (engine_internal\pyopenjtalk).
@@ -55,7 +66,7 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
             {
                 if(!std::filesystem::is_directory(base,ec))continue;
                 for(const auto& entry:std::filesystem::directory_iterator(base,ec))
-                    if(entry.is_directory(ec)&&entry.path().filename().wstring().rfind(L"open_jtalk_dic_utf_8",0)==0)return entry.path();
+                    if(entry.is_directory(ec)&&Path8(entry.path().filename()).starts_with("open_jtalk_dic_utf_8"))return entry.path();
             }
             return {};
         }
@@ -79,7 +90,7 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
                 if(auto e=Open(folder);!e.empty())return e;
                 if(auto e=Load(style);!e.empty())return e;
                 char* query=nullptr;
-                if(const ResultCode r=api.audioQuery(synthesizer,Utf8(text).c_str(),static_cast<std::uint32_t>(style),&query);r!=Ok)return Error(r);
+                if(const ResultCode r=api.audioQuery(synthesizer,ToUtf8(text).c_str(),static_cast<std::uint32_t>(style),&query);r!=Ok)return Error(r);
                 json=query;
                 api.jsonFree(query);
                 return {};
@@ -100,7 +111,7 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
 
         private:
             std::mutex mutex;
-            HMODULE library=nullptr;
+            QLibrary library;
             Api api{};
             const Onnxruntime* onnxruntime=nullptr;
             OpenJtalkRc* openJtalk=nullptr;
@@ -113,7 +124,7 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
             std::wstring Error(ResultCode r) const
             {
                 const char* text=api.errorMessage?api.errorMessage(r):nullptr;
-                return T(L"VOICEVOX CORE のエラー: ",L"VOICEVOX CORE error: ")+(text?Wide(text):std::to_wstring(r));
+                return T(L"VOICEVOX CORE のエラー: ",L"VOICEVOX CORE error: ")+(text?FromUtf8(text):std::to_wstring(r));
             }
 
             // Load the library, ONNX Runtime and the dictionary, make the synthesizer, and read
@@ -124,16 +135,14 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
                 if(synthesizer)
                     return opened==folder?std::wstring():T(L"VOICEVOXのフォルダを変えたときは、アプリを再起動してください。",L"After changing the VOICEVOX folder, restart the app.");
                 const std::wstring found=FindCoreFolder(folder);
-                if(found.empty())return T(L"指定したフォルダに voicevox_core.dll が見つかりません（VOICEVOXをインストールしたフォルダを指定してください）: ",L"voicevox_core.dll is not in that folder (choose the folder VOICEVOX is installed in): ")+folder;
-                const std::filesystem::path core=found;
-                if(!library)
+                if(found.empty())return std::wstring(L"VOICEVOX CORE 0.16: ")+FromUtf8(CoreName)+L" missing from "+folder;
+                const auto core=NativePath(found);
+                if(!library.isLoaded())
                 {
-                    // By full path, with its own folder (and System32) for what it needs in turn:
-                    // never from the current folder or PATH.
-                    library=LoadLibraryExW((core/L"voicevox_core.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-                    if(!library)return T(L"voicevox_core.dll を読み込めませんでした。",L"Could not load voicevox_core.dll.");
+                    library.setFileName(QString::fromStdU16String((core/CoreName).u16string()));
+                    if(!library.load())return library.errorString().toStdWString();
                     bool all=true;
-                    auto get=[&](auto& slot,const char* name){slot=reinterpret_cast<std::remove_reference_t<decltype(slot)>>(GetProcAddress(library,name));all=all&&slot;};
+                    auto get=[&](auto& slot,const char* name){slot=reinterpret_cast<std::remove_reference_t<decltype(slot)>>(library.resolve(name));all=all&&slot;};
                     get(api.getVersion,"voicevox_get_version");
                     get(api.errorMessage,"voicevox_error_result_to_message");
                     get(api.defaultLoadOnnxruntimeOptions,"voicevox_make_default_load_onnxruntime_options");
@@ -154,16 +163,15 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
                     if(!all||version.rfind("0.16.",0)!=0)
                     {
                         api={};
-                        FreeLibrary(library);
-                        library=nullptr;
+                        library.unload();
                         return T(L"この voicevox_core.dll には対応していません（対応しているのは VOICEVOX CORE 0.16 です）",L"This voicevox_core.dll is not supported (VOICEVOX CORE 0.16 is)")+
-                               (version.empty()?std::wstring():T(L"：バージョン ",L": version ")+Wide(version))+T(L"。エンジン方式を使ってください。",L". Use the engine instead.");
+                               (version.empty()?std::wstring():T(L"：バージョン ",L": version ")+FromUtf8(version))+T(L"。エンジン方式を使ってください。",L". Use the engine instead.");
                     }
                 }
                 if(!onnxruntime)
                 {
                     LoadOnnxruntimeOptions options=api.defaultLoadOnnxruntimeOptions();
-                    const std::string runtime=Path8(core/L"voicevox_onnxruntime.dll");
+                    const std::string runtime=Path8(core/RuntimeName);
                     options.filename=runtime.c_str();
                     if(const ResultCode r=api.onnxruntimeLoadOnce(options,&onnxruntime);r!=Ok){onnxruntime=nullptr;return Error(r);}
                 }
@@ -198,25 +206,18 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
                     if(api.modelOpen(Path8(file).c_str(),&model)!=Ok||!model)continue;
                     if(char* metas=api.modelMetas(model))
                     {
-                        Json j;
-                        if(JsonParser(metas).Parse(j)&&j.type==Json::Type::Array)
-                            for(const auto& speaker:j.items)
+                        for(const auto& speaker:QJsonDocument::fromJson(metas).array())
+                        {
+                            const auto character=speaker.toObject();
+                            for(const auto& item:character["styles"].toArray())
                             {
-                                const Json* name=speaker.Member("name");
-                                const Json* styles=speaker.Member("styles");
-                                if(!name||name->type!=Json::Type::String||!styles||styles->type!=Json::Type::Array)continue;
-                                for(const auto& style:styles->items)
-                                {
-                                    const Json* styleName=style.Member("name");
-                                    const Json* id=style.Member("id");
-                                    const Json* type=style.Member("type");
-                                    if(!id||id->type!=Json::Type::Number)continue;
-                                    if(type&&type->type==Json::Type::String&&type->text!="talk")continue;   // singing voices
-                                    const int styleId=std::atoi(id->text.c_str());
-                                    modelOf[styleId]=file;
-                                    found.push_back({styleId,Wide(name->text)+L"（"+(styleName&&styleName->type==Json::Type::String?Wide(styleName->text):std::wstring())+L"）"});
-                                }
+                                const auto style=item.toObject();
+                                if(!style["id"].isDouble()||style["type"].toString("talk")!="talk")continue;
+                                const int id=style["id"].toInt();
+                                modelOf[id]=file;
+                                found.push_back({id,(character["name"].toString()+" ("+style["name"].toString()+")").toStdWString()});
                             }
+                        }
                         api.jsonFree(metas);
                     }
                     api.modelDelete(model);
@@ -246,8 +247,8 @@ namespace MikuMikuDesktopPerch::VoicevoxCore
     {
         if(folder.empty())return {};
         std::error_code ec;
-        for(const auto& dir:{std::filesystem::path(folder),std::filesystem::path(folder)/L"vv-engine"})
-            if(std::filesystem::is_regular_file(dir/L"voicevox_core.dll",ec))return dir.wstring();
+        for(const auto& dir:{NativePath(folder),NativePath(folder)/L"vv-engine"})
+            if(std::filesystem::is_regular_file(dir/CoreName,ec))return QString::fromStdU16String(dir.u16string()).toStdWString();
         return {};
     }
 

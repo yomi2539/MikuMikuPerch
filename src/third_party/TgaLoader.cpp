@@ -8,9 +8,9 @@
 namespace MotionTraceEditor::PreviewTextureFileLoader
 {
     bool LoadTgaPixels(
-        const std::wstring& path,
+        const std::filesystem::path& path,
         std::vector<std::uint8_t>& rgba,
-        UINT& width,UINT& height)
+        unsigned& width,unsigned& height)
     {
         std::ifstream file(
             std::filesystem::path(path),
