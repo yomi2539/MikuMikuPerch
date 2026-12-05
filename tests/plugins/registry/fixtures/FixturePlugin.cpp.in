@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "FixturePlugin.hpp"
+#include <QFileInfo>
+#include <QFile>
+#include <QLabel>
+#include <QPainter>
+#include <QPointer>
+#include <QThread>
+#include <stdexcept>
+using namespace mmp::sdk;
+namespace {
+class SoftwareAvatar final : public Avatar {
+ public:
+ SoftwareAvatar(QUrl source,QObject*root):source_(source),root_(root){}
+ AvatarInfo info()const override{AvatarInfo result{"@FIXTURE_PROVIDER@","Software 2D",source_,{"mouth","head-anchor"},{}};if(QString("@FIXTURE_MODE@") == "seated"){result.capabilities.insert("sit");result.capabilities.insert("hang");}return result;}
+ AvatarFrame render(const RenderRequest&request)override {
+  AvatarFrame result;
+  if(!root_){result.error="plugin root was destroyed";return result;}
+  result.image=QImage(request.pixelSize(),QImage::Format_ARGB32_Premultiplied);
+  result.image.fill(Qt::transparent);
+  QPainter painter(&result.image);painter.fillRect(result.image.width()/4,result.image.height()/4,result.image.width()/2,result.image.height()/2,Qt::blue);
+  result.anchors.insert("head",QPointF(.5,.25));result.anchors.insert("sit",QPointF(.5,.6));result.anchors.insert("hang",QPointF(.5,.4));result.anchors.insert("ground",QPointF(.5,.75));result.revision=revision_;
+  result.inputRegion=QRegion(request.logicalSize.width()/4,request.logicalSize.height()/4,request.logicalSize.width()/2,request.logicalSize.height()/2);
+  return result;
+ }
+ void advance(double,const AvatarInput&input)override{input_=input;++revision_;}
+ void reset()override{revision_=0;}
+ private:
+ QUrl source_;QPointer<QObject>root_;quint64 revision_=0;
+};
+class SoftwareProvider final : public AvatarProvider {
+ public:
+ explicit SoftwareProvider(QObject*root):root_(root){}
+ ProviderInfo info()const override {
+  QString id="@FIXTURE_PROVIDER@";
+  if(QString("@FIXTURE_MODE@") == "mismatch")id="fixture.undeclared";
+  return {id,"Software 2D",{"*.soft2d"}};
+ }
+ AvatarRef load(const QUrl&source,const Cancel&cancel,QString*error)override {
+  if(cancel&&cancel()){if(error)*error="cancelled by fixture";return {};}
+  if(source.fileName()=="throw.soft2d")throw std::runtime_error("fixture load exception");
+  return adoptAvatar(new SoftwareAvatar(source,root_));
+ }
+ private:QPointer<QObject>root_;
+};
+}
+bool FixturePlugin::initialize(const PluginContext&context,QString*error){
+ context_=context;
+ QFile marker(context.dataDirectory+"/initialized");if(marker.open(QIODevice::WriteOnly))marker.write("initialized");
+ const QString mode="@FIXTURE_MODE@";
+ if(mode=="fail"){if(error)*error="fixture initialization failed";return false;}
+ if(mode=="throw")throw std::runtime_error("fixture initialization exception");
+ if(mode=="resource"&&!QFileInfo::exists(context.resourceDirectory+"/required.asset")){if(error)*error="required resource missing";return false;}
+ return true;
+}
+std::vector<std::shared_ptr<AvatarProvider>> FixturePlugin::providers()const{return {std::make_shared<SoftwareProvider>(const_cast<FixturePlugin*>(this))};}
+std::vector<PluginCommand> FixturePlugin::commands()const{
+ auto context=context_;QPointer<QObject>root(const_cast<FixturePlugin*>(this));
+ if(QString("@FIXTURE_MODE@") == "invalidcommand")return {{"invalid/id","Invalid command",false,{},{}}};
+ return {{"open","Open software fixture",false,{},[context,root](const AvatarRef&){if(!root)throw std::runtime_error("root expired");context.host->notify("software command invoked");}},
+ {"avatar-command","Software avatar command",true,[](const AvatarRef&avatar){return avatar&&avatar->info().providerId=="@FIXTURE_PROVIDER@";},[context,root](const AvatarRef&avatar){if(!root||!avatar)throw std::runtime_error("avatar command expired");context.host->notify(avatar->info().name);}},
+ {"throw","Throwing command",false,{},[](const AvatarRef&){throw std::runtime_error("fixture command exception");}}};
+}
+QWidget* FixturePlugin::settingsWidget(QWidget*parent){auto*label=new QLabel(context_.resourceDirectory,parent);label->setObjectName("fixture.settings");return label;}

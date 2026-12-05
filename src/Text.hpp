@@ -2,7 +2,7 @@
 #include <initializer_list>
 #include <string>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     // The language the app speaks: its own text (menus, windows, messages, what the characters
     // say without the LLM) and what it asks the LLM to answer in. Japanese or English.

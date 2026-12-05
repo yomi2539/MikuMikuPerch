@@ -1,0 +1,133 @@
+name: Qt desktop
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux host and plugin SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-multimedia-dev libbullet-dev libglm-dev libssl-dev libavcodec-dev libavutil-dev libarchive-tools libxcb1-dev libgl1-mesa-dri xvfb xauth pulseaudio pulseaudio-utils gstreamer1.0-pulseaudio gstreamer1.0-plugins-good
+      - name: Configure the host and SDK
+        run: cmake -S . -B build -DPERCH_BUILD_QT=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Compile desktop and tests
+        run: cmake --build build --parallel 4
+      - name: Provide a native playback device for the Qt audio test
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=perch_ci
+          pactl set-default-sink perch_ci
+          pactl info
+      - name: Exercise the desktop under Mesa
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          QT_QPA_PLATFORM: xcb
+          PERCH_TEST_BSDTAR: /usr/bin/bsdtar
+        run: |
+          xvfb-run -a ctest --test-dir build -R '^original_' --no-tests=error --output-on-failure
+          xvfb-run -a ctest --test-dir build -R '^(mmp_runtime3d|mmp_)' --no-tests=error --output-on-failure
+          xvfb-run -a ctest --test-dir build -R '^visit_' --no-tests=error --output-on-failure
+      - name: Install and verify the Linux package
+        env:
+          QT_QPA_PLATFORM: xcb
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/MikuMikuPerch"
+          python3 tests/tools/make_pmx_fixture.py "$RUNNER_TEMP/mascot.pmx"
+          cd "$RUNNER_TEMP"
+          xvfb-run -a ./MikuMikuPerch/MikuMikuPerch --model mascot.pmx --snapshot original-sit.png --rest-pose sit --frames 90
+          test -s original-sit.png
+          tar -czf MikuMikuPerch-qt-linux-x86_64.tar.gz MikuMikuPerch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MikuMikuPerch-qt-linux
+          path: ${{ runner.temp }}/MikuMikuPerch-qt-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows Qt release package
+    runs-on: windows-2022
+    if: ${{ !cancelled() }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        id: qt
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - name: Retrieve licenses from the matching Qt release
+        uses: actions/checkout@v4
+        with:
+          repository: qt/qtbase
+          ref: v6.8.3
+          path: qtbase-notices
+          sparse-checkout: LICENSES
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Prepare the portable PMX physics libraries
+        shell: pwsh
+        run: vcpkg install glm:x64-windows-static-md bullet3:x64-windows-static-md openssl:x64-windows-static-md ffmpeg[avcodec,x264]:x64-windows-static-md
+      - name: Build, deploy and test the Windows package
+        shell: pwsh
+        run: |
+          ./tools/ci-qt-windows.ps1 -QtRoot '${{ steps.qt.outputs.qt-root-dir }}' -QtLicenses './qtbase-notices/LICENSES' -Workspace '${{ runner.temp }}'
+      - name: Package the Windows release archive
+        shell: pwsh
+        run: |
+          Move-Item '${{ runner.temp }}/perch-qt-windows' '${{ runner.temp }}/MikuMikuPerch'
+          Compress-Archive -Path '${{ runner.temp }}/MikuMikuPerch' -DestinationPath '${{ runner.temp }}/MikuMikuPerch-qt-windows-x86_64.zip'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MikuMikuPerch-qt-windows
+          path: ${{ runner.temp }}/MikuMikuPerch-qt-windows-x86_64.zip
+          if-no-files-found: error
+      # - name: Preserve Windows smoke evidence
+      #   if: always()
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: perch-qt-windows-smoke
+      #     path: |
+      #       ${{ runner.temp }}/perch-qt-run/snapshot.png
+      #       ${{ runner.temp }}/perch-qt-build/Testing/Temporary/LastTest.log
+
+  release:
+    name: Publish GitHub release
+    needs: [linux, windows]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MikuMikuPerch-qt-linux
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: MikuMikuPerch-qt-windows
+          path: release-assets
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            release-assets/MikuMikuPerch-qt-linux-x86_64.tar.gz \
+            release-assets/MikuMikuPerch-qt-windows-x86_64.zip \
+            --repo "${{ github.repository }}" \
+            --title "${{ github.ref_name }}" \
+            --generate-notes

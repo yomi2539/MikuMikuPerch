@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <mmp/sdk/Plugin.hpp>
+class FixturePlugin final : public QObject, public mmp::sdk::Plugin {
+ Q_OBJECT
+ Q_PLUGIN_METADATA(IID "@FIXTURE_IID@" FILE "FixtureMetadata.json")
+ Q_INTERFACES(mmp::sdk::Plugin)
+ public:
+ bool initialize(const mmp::sdk::PluginContext&,QString*) override;
+ std::vector<std::shared_ptr<mmp::sdk::AvatarProvider>> providers()const override;
+ std::vector<mmp::sdk::PluginCommand> commands()const override;
+ QWidget* settingsWidget(QWidget*) override;
+ private:
+ mmp::sdk::PluginContext context_;
+};

@@ -1,11 +1,13 @@
 #define NOMINMAX
 #include "GeneratedMotion.hpp"
-#include "Text.hpp"
+#include <cwchar>
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <cstring>
+#include <stdexcept>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     using namespace DirectX;
 
@@ -45,9 +47,10 @@ namespace MikuMikuDesktopPerch
         // Measured on human motion at like speeds: the elbows stay
         // bent; running has a long flight with a deep bounce, lands flat-footed, and swings the
         // arms well behind the body.
-        // Walking lands well ahead of the hips on a straight knee.
+        // Keep the walking stance behind the hips so the thigh extends back
+        // before the shin folds during the swing.
         constexpr Gait WalkGait{1.07,0.625f,0.5f,0.035f,0.003f,0.031f,1.5f*Deg,15.0f*Deg,25.0f*Deg,5.0f*Deg,5.0f*Deg,
-                                10.0f*Deg,30.0f*Deg,0.8f,30.0f*Deg,0.3f,0.0f,-0.05f,0.5f,0.04f,0.35f,
+                                10.0f*Deg,30.0f*Deg,0.8f,30.0f*Deg,0.3f,0.0f,0.2f,0.5f,0.04f,0.35f,
                                 4.0f*Deg,0.27f,3.0f*Deg,0.016f,0.34f,7.0f*Deg,0.7f,0.0f,0.0f,0.6f,7.0f*Deg,0.08f,1.6f,1.5f*Deg};
         // Running lands about 0.2 leg lengths ahead of the hips and pushes off 0.45 behind; the
         // leg stays straight behind a while, folds less than knee-high, reaches out straight and
@@ -69,16 +72,19 @@ namespace MikuMikuDesktopPerch
         constexpr float SitThighDown=40.0f*Deg;
         constexpr float SitShinForward=10.0f*Deg;
 
-        int Find(const PMX::PMXModel& pmx,std::initializer_list<std::wstring> names)
+        XMFLOAT3 AsFloat(mmp::Vec3 v){return {v.x,v.y,v.z};}
+        XMFLOAT4 AsFloat(mmp::Quat q){return {q.x,q.y,q.z,q.w};}
+        mmp::Vec3 AsVector(const XMFLOAT3& v){return {v.x,v.y,v.z};}
+        mmp::Quat AsQuaternion(const XMFLOAT4& q){return {q.x,q.y,q.z,q.w};}
+        XMVECTOR RigLoad(const mmp::Vec3* v){return XMVectorSet(v->x,v->y,v->z,0);}
+        int Find(const mmp::RigDescription& description,std::initializer_list<std::wstring> names)
         {
             for(const auto& name:names)
-                for(size_t i=0;i<pmx.bones.size();++i)
-                    if(pmx.bones[i].name==name)return static_cast<int>(i);
+                if(auto found=description.boneAliases.find(name);found!=description.boneAliases.end())return found->second;
             return -1;
         }
         float Smooth(float t){t=std::clamp(t,0.0f,1.0f);return t*t*(3-2*t);}
         // Flatter at both ends than Smooth: a slow start and a slow settle, as an eased curve.
-        float Smoother(float t){t=std::clamp(t,0.0f,1.0f);return t*t*t*(t*(6*t-15)+10);}
         float Frac(double v){return static_cast<float>(v-std::floor(v));}
         float Approach(float value,float target,float step){return value<target?std::min(value+step,target):std::max(value-step,target);}
         XMVECTOR Rotation(const XMFLOAT3& axis,float angle){return XMQuaternionRotationNormal(XMLoadFloat3(&axis),angle);}
@@ -94,7 +100,8 @@ namespace MikuMikuDesktopPerch
         }
     }
 
-    void GeneratedMotion::Setup(const PMX::PMXModel& pmx,const std::array<ArmRest,2>& arms)
+
+    void GeneratedMotion::Setup(const mmp::RigDescription& description,const std::array<ArmRest,2>& arms)
     {
         rig={};
         overrides.clear();
@@ -112,24 +119,24 @@ namespace MikuMikuDesktopPerch
                 if(bone!=a.arm&&std::find(a.descendants.begin(),a.descendants.end(),bone)==a.descendants.end())continue;
                 const XMMATRIX r=XMMatrixRotationQuaternion(XMLoadFloat4(&a.rotation));
                 if(!point)return XMVector3TransformNormal(v,r);
-                const XMVECTOR pivot=XMLoadFloat3(&pmx.bones[a.arm].position);
+                const XMVECTOR pivot=RigLoad(&description.bones[a.arm].position);
                 return XMVectorAdd(pivot,XMVector3TransformNormal(XMVectorSubtract(v,pivot),r));
             }
             return v;
         };
-        auto restPos=[&](int bone){return corrected(bone,XMLoadFloat3(&pmx.bones[bone].position),true);};
+        auto restPos=[&](int bone){return corrected(bone,RigLoad(&description.bones[bone].position),true);};
 
         // Local X along the limb, local Y the forward-bending axis (model local axes when present).
         auto limbAxes=[&](int bone,int child,XMFLOAT3& bend,XMFLOAT3& twist){
-            const auto& b=pmx.bones[bone];
+            const auto& b=description.bones[bone];
             const XMVECTOR along=XMVector3Normalize(XMVectorSubtract(restPos(child),restPos(bone)));
             XMVECTOR x=along,y=XMVector3Normalize(XMVector3Cross(XMVectorSet(0,0,-1,0),along));
             if(b.IsLocalFrame())
             {
                 // Use the model's local axes only when local X really runs along the bone;
                 // some models store axes that do not (e.g. X pointing up the arm's side).
-                const XMVECTOR lx=XMVector3Normalize(corrected(bone,XMLoadFloat3(&b.localAxisX),false));
-                const XMVECTOR lz=XMVector3Normalize(corrected(bone,XMLoadFloat3(&b.localAxisZ),false));
+                const XMVECTOR lx=XMVector3Normalize(corrected(bone,RigLoad(&b.localAxisX),false));
+                const XMVECTOR lz=XMVector3Normalize(corrected(bone,RigLoad(&b.localAxisZ),false));
                 const XMVECTOR ly=XMVector3Normalize(XMVector3Cross(lz,lx));
                 if(std::abs(XMVectorGetX(XMVector3Dot(lx,along)))>0.8f&&std::abs(XMVectorGetX(XMVector3Dot(ly,along)))<0.3f)
                 {
@@ -144,25 +151,25 @@ namespace MikuMikuDesktopPerch
             XMStoreFloat3(&twist,x);
         };
 
-        rig.center=Find(pmx,{L"センター"});
-        rig.lowerBody=Find(pmx,{L"下半身"});
-        rig.upperBody=Find(pmx,{L"上半身"});
-        rig.neck=Find(pmx,{L"首"});
-        rig.groove=Find(pmx,{L"グルーブ"});
+        rig.center=Find(description,{L"センター"});
+        rig.lowerBody=Find(description,{L"下半身"});
+        rig.upperBody=Find(description,{L"上半身"});
+        rig.neck=Find(description,{L"首"});
+        rig.groove=Find(description,{L"グルーブ"});
         if(rig.upperBody>=0)XMStoreFloat3(&rig.upperBodyRest,restPos(rig.upperBody));
         float hipHeight=0,legLength=0;
         int legs=0;
         for(int side=0;side<2;++side)
         {
             const std::wstring s=side==0?L"左":L"右";
-            rig.leg[side]=Find(pmx,{s+L"足"});
-            rig.knee[side]=Find(pmx,{s+L"ひざ",s+L"膝"});
-            rig.ankle[side]=Find(pmx,{s+L"足首"});
-            rig.legIK[side]=Find(pmx,{s+L"足ＩＫ",s+L"足IK"});
-            rig.arm[side]=Find(pmx,{s+L"腕"});
-            rig.elbow[side]=Find(pmx,{s+L"ひじ",s+L"肘"});
-            rig.armTwist[side]=Find(pmx,{s+L"腕捩",s+L"腕捩り"});
-            const int wrist=Find(pmx,{s+L"手首"});
+            rig.leg[side]=Find(description,{s+L"足"});
+            rig.knee[side]=Find(description,{s+L"ひざ",s+L"膝"});
+            rig.ankle[side]=Find(description,{s+L"足首"});
+            rig.legIK[side]=Find(description,{s+L"足ＩＫ",s+L"足IK"});
+            rig.arm[side]=Find(description,{s+L"腕"});
+            rig.elbow[side]=Find(description,{s+L"ひじ",s+L"肘"});
+            rig.armTwist[side]=Find(description,{s+L"腕捩",s+L"腕捩り"});
+            const int wrist=Find(description,{s+L"手首"});
 
             if(rig.leg[side]>=0&&rig.knee[side]>=0&&rig.legIK[side]>=0)
             {
@@ -171,8 +178,8 @@ namespace MikuMikuDesktopPerch
                 XMStoreFloat3(&rig.hipRest[side],hip);
                 XMStoreFloat3(&rig.ankleRest[side],restPos(rig.legIK[side]));
                 XMStoreFloat3(&rig.kneeRest[side],knee);
-                const int foot=pmx.bones[rig.legIK[side]].IKTarget;
-                XMStoreFloat3(&rig.footRest[side],foot>=0&&foot<static_cast<int>(pmx.bones.size())?restPos(foot):ankle);
+                const int foot=description.bones[rig.legIK[side]].IKTarget;
+                XMStoreFloat3(&rig.footRest[side],foot>=0&&foot<static_cast<int>(description.bones.size())?restPos(foot):ankle);
                 rig.thigh=XMVectorGetX(XMVector3Length(XMVectorSubtract(knee,hip)));
                 rig.shin=XMVectorGetX(XMVector3Length(XMVectorSubtract(ankle,knee)));
                 hipHeight+=XMVectorGetY(hip);
@@ -190,7 +197,7 @@ namespace MikuMikuDesktopPerch
                 rig.armRaise[side]=(XM_PIDIV2+rest)*(side==0?1.0f:-1.0f);
                 XMStoreFloat3(&rig.hangElbow[side],XMVectorAdd(restPos(rig.arm[side]),
                               XMVector3Rotate(armDir,XMQuaternionRotationRollPitchYaw(0,0,rig.armLower[side]))));
-                if(const int shoulder=Find(pmx,{s+L"肩"});shoulder>=0)
+                if(const int shoulder=Find(description,{s+L"肩"});shoulder>=0)
                 {
                     rig.shoulder[side]=shoulder;
                     XMStoreFloat3(&rig.claviclePos[side],restPos(shoulder));
@@ -209,13 +216,13 @@ namespace MikuMikuDesktopPerch
                 else rig.elbow[side]=-1;
                 if(rig.armTwist[side]>=0)
                 {
-                    const auto& t=pmx.bones[rig.armTwist[side]];
-                    const XMVECTOR armDir=XMVector3Normalize(XMVectorSubtract(restPos(Find(pmx,{s+L"ひじ",s+L"肘"})),restPos(rig.arm[side])));
+                    const auto& t=description.bones[rig.armTwist[side]];
+                    const XMVECTOR armDir=XMVector3Normalize(XMVectorSubtract(restPos(Find(description,{s+L"ひじ",s+L"肘"})),restPos(rig.arm[side])));
                     XMVECTOR axis=armDir;
                     if(t.IsFixAxis())
                     {
                         // The twist axis must run along the upper arm to move twist without bending it.
-                        const XMVECTOR fixed=XMVector3Normalize(corrected(rig.armTwist[side],XMLoadFloat3(&t.fixAxis),false));
+                        const XMVECTOR fixed=XMVector3Normalize(corrected(rig.armTwist[side],RigLoad(&t.fixAxis),false));
                         if(std::abs(XMVectorGetX(XMVector3Dot(fixed,armDir)))>0.8f)axis=fixed;
                     }
                     XMStoreFloat3(&rig.armTwistAxis[side],axis);
@@ -227,9 +234,9 @@ namespace MikuMikuDesktopPerch
         for(int side=0;side<2;++side)
         {
             const std::wstring s=side==0?L"左":L"右";
-            const int wrist=Find(pmx,{s+L"手首"});
-            const int index1=Find(pmx,{s+L"人指１",s+L"人差指１"}),little1=Find(pmx,{s+L"小指１"});
-            const int middle1=Find(pmx,{s+L"中指１"}),middle3=Find(pmx,{s+L"中指３"}),thumb=Find(pmx,{s+L"親指２",s+L"親指１"});
+            const int wrist=Find(description,{s+L"手首"});
+            const int index1=Find(description,{s+L"人指１",s+L"人差指１"}),little1=Find(description,{s+L"小指１"});
+            const int middle1=Find(description,{s+L"中指１"}),middle3=Find(description,{s+L"中指３"}),thumb=Find(description,{s+L"親指２",s+L"親指１"});
             if(wrist<0||index1<0||little1<0||middle1<0||middle3<0||thumb<0)continue;
             const XMVECTOR along=XMVector3Normalize(XMVectorSubtract(restPos(middle3),restPos(middle1)));
             XMVECTOR across=XMVectorSubtract(restPos(little1),restPos(index1));
@@ -241,7 +248,7 @@ namespace MikuMikuDesktopPerch
             if(XMVectorGetX(XMVector3Dot(moved,palm))<0)axis=XMVectorNegate(axis);
             XMStoreFloat3(&rig.fingerCurlAxis[side],axis);
             rig.wrist[side]=wrist;
-            rig.handTwist[side]=Find(pmx,{s+L"手捩"});
+            rig.handTwist[side]=Find(description,{s+L"手捩"});
             XMStoreFloat3(&rig.handRestDir[side],XMVector3Normalize(XMVectorSubtract(restPos(middle1),restPos(wrist))));
             XMStoreFloat3(&rig.palmRestNormal[side],XMVector3Normalize(palm));
             {
@@ -255,12 +262,12 @@ namespace MikuMikuDesktopPerch
                 const XMVECTOR d=XMVector3Normalize(knuckles);
                 const float reach=XMVectorGetX(XMVector3Length(knuckles));
                 float surface=-1e9f;
-                for(const auto& v:pmx.vertices)
+                for(const auto& v:description.vertices)
                 {
                     bool mine=false;
-                    for(int k=0;k<4;++k)if(v.bone[k]==wrist&&(v.weightType==0?k==0:v.weight[k]>=0.5f))mine=true;
+                    for(int k=0;k<4;++k)if(v.bone[k]==wrist&&(v.rigid?k==0:v.weight[k]>=0.5f))mine=true;
                     if(!mine)continue;
-                    const XMVECTOR rel=XMVectorSubtract(corrected(wrist,XMLoadFloat3(&v.position),true),at);
+                    const XMVECTOR rel=XMVectorSubtract(corrected(wrist,RigLoad(&v.position),true),at);
                     const float along=XMVectorGetX(XMVector3Dot(rel,d));
                     if(along<0.2f*reach||along>1.0f*reach)continue;
                     surface=std::max(surface,XMVectorGetX(XMVector3Dot(rel,n)));
@@ -269,26 +276,12 @@ namespace MikuMikuDesktopPerch
                 if(surface<=-1e8f||surface>width)surface=0.25f*width;
                 XMStoreFloat3(&rig.palmContact[side],XMVectorAdd(middle,XMVectorScale(n,surface-XMVectorGetX(XMVector3Dot(middle,n)))));
             }
-            {
-                // The hand's own frame for a club in the fist, and the grip's middle in it: the
-                // palm's middle, a shaft's radius out from the palm.
-                const XMVECTOR f=XMLoadFloat3(&rig.handRestDir[side]);
-                XMVECTOR l=XMVectorSubtract(restPos(little1),restPos(index1));
-                l=XMVector3Normalize(XMVectorSubtract(l,XMVectorScale(f,XMVectorGetX(XMVector3Dot(l,f)))));
-                const XMVECTOR n0=XMLoadFloat3(&rig.palmRestNormal[side]);
-                const XMVECTOR n=XMVector3Normalize(XMVectorSubtract(XMVectorSubtract(n0,XMVectorScale(f,XMVectorGetX(XMVector3Dot(n0,f)))),XMVectorScale(l,XMVectorGetX(XMVector3Dot(n0,l)))));
-                XMStoreFloat3(&rig.littleRestDir[side],l);
-                rig.handChirality[side]=XMVectorGetX(XMVector3Dot(XMVector3Cross(f,l),n))>=0?1.0f:-1.0f;
-                const XMVECTOR g=XMVectorAdd(XMLoadFloat3(&rig.palmContact[side]),XMVectorScale(n,0.018f*rig.legLength));
-                rig.gripLocal[side]={XMVectorGetX(XMVector3Dot(g,f)),XMVectorGetX(XMVector3Dot(g,l)),XMVectorGetX(XMVector3Dot(g,n))};
-                rig.handWidth=std::max(rig.handWidth,XMVectorGetX(XMVector3Length(XMVectorSubtract(restPos(little1),restPos(index1)))));
-            }
             for(const wchar_t* finger:{L"人指",L"中指",L"薬指",L"小指"})
                 for(int joint=0;joint<3;++joint)
                 {
                     const wchar_t* number[3]={L"１",L"２",L"３"};
-                    int bone=Find(pmx,{s+finger+number[joint]});
-                    if(bone<0&&std::wstring(finger)==L"人指")bone=Find(pmx,{s+L"人差指"+number[joint]});
+                    int bone=Find(description,{s+finger+number[joint]});
+                    if(bone<0&&std::wstring(finger)==L"人指")bone=Find(description,{s+L"人差指"+number[joint]});
                     if(bone>=0)rig.fingers[side].push_back({bone,joint,static_cast<int>(rig.fingers[side].size()/3)});
                 }
             // A curled hand grips about at the middle of the fingers.
@@ -300,7 +293,7 @@ namespace MikuMikuDesktopPerch
         if(legs>0)rig.legLength=std::max(legLength/legs,0.1f);
         if(rig.lowerBody>=0)XMStoreFloat3(&rig.lowerBodyRest,restPos(rig.lowerBody));
         // How far ahead of the hip joints the head stands at rest (forward is -Z).
-        if(const int head=Find(pmx,{L"頭"});head>=0&&legs>0)
+        if(const int head=Find(description,{L"頭"});head>=0&&legs>0)
         {
             const XMVECTOR v=XMVectorSubtract(restPos(head),XMVectorScale(XMVectorAdd(XMLoadFloat3(&rig.hipRest[0]),XMLoadFloat3(&rig.hipRest[1])),0.5f));
             rig.headLean=std::atan2(-XMVectorGetZ(v),XMVectorGetY(v));
@@ -313,19 +306,19 @@ namespace MikuMikuDesktopPerch
         // the body (measured), so narrow hips and no skirt do not let them hang straighter.
         // Hair and the arms' own vertices do not count.
         {
-            const int head=Find(pmx,{L"頭"});
+            const int head=Find(description,{L"頭"});
             auto under=[&](int bone,int ancestor){
-                for(int b=bone,guard=0;b>=0&&b<static_cast<int>(pmx.bones.size())&&guard<512;b=pmx.bones[b].parent,++guard)if(b==ancestor)return true;
+                for(int b=bone,guard=0;b>=0&&b<static_cast<int>(description.bones.size())&&guard<512;b=description.bones[b].parent,++guard)if(b==ancestor)return true;
                 return false;
             };
             std::vector<XMFLOAT3> body;
-            for(const auto& v:pmx.vertices)
+            for(const auto& v:description.vertices)
             {
                 int main=v.bone[0];
                 for(int k=1;k<4;++k)if(v.bone[k]>=0&&v.weight[k]>v.weight[0]&&v.weight[k]>0.5f)main=v.bone[k];
-                if(main<0||main>=static_cast<int>(pmx.bones.size())||(head>=0&&under(main,head)))continue;
+                if(main<0||main>=static_cast<int>(description.bones.size())||(head>=0&&under(main,head)))continue;
                 if((rig.arm[0]>=0&&under(main,rig.arm[0]))||(rig.arm[1]>=0&&under(main,rig.arm[1])))continue;
-                body.push_back(v.position);
+                body.push_back(AsFloat(v.position));
             }
             const float L=rig.legLength;
             // Kept (a few thousand of them) to keep hands out of the body in gestures.
@@ -345,7 +338,7 @@ namespace MikuMikuDesktopPerch
             {
                 rig.hangDegrees[side]=HangAngle/Deg;
                 const int wrist=rig.wrist[side];
-                const int tip=Find(pmx,{std::wstring(side==0?L"左":L"右")+L"中指３"});
+                const int tip=Find(description,{std::wstring(side==0?L"左":L"右")+L"中指３"});
                 if(rig.arm[side]<0||rig.elbow[side]<0||wrist<0||tip<0||body.empty())continue;
                 const XMVECTOR shoulder=restPos(rig.arm[side]);
                 const XMVECTOR armDir=XMVectorSubtract(restPos(rig.elbow[side]),shoulder);
@@ -377,7 +370,7 @@ namespace MikuMikuDesktopPerch
         for(int side=0;side<2;++side)
         {
             const std::wstring s=side==0?L"左":L"右";
-            const int toe=Find(pmx,{s+L"つま先ＩＫ",s+L"つま先IK",s+L"つま先"});
+            const int toe=Find(description,{s+L"つま先ＩＫ",s+L"つま先IK",s+L"つま先"});
             const XMFLOAT3& ankle=rig.ankleRest[side];
             if(toe>=0)
             {
@@ -393,12 +386,12 @@ namespace MikuMikuDesktopPerch
             }
         }
         if(rig.lowerBody>=0)XMStoreFloat3(&rig.lowerPivot,restPos(rig.lowerBody));
-        for(int i=0;i<static_cast<int>(pmx.morphs.size());++i)
+        for(int i=0;i<static_cast<int>(description.morphs.size());++i)
         {
-            const auto& name=pmx.morphs[i].name;
             auto pick=[&](int& slot,std::initializer_list<const wchar_t*> names){
                 if(slot>=0)return;
-                for(const auto* n:names)if(name==n){slot=i;return;}
+                for(const auto* n:names)
+                    if(auto found=description.morphAliases.find(n);found!=description.morphAliases.end()&&found->second==i){slot=i;return;}
             };
             pick(rig.smileEyes,{L"笑い",L"にっこり"});
             pick(rig.smileMouth,{L"にやり",L"にっこり口",L"ワ"});
@@ -407,7 +400,7 @@ namespace MikuMikuDesktopPerch
             pick(rig.mouthOpen,{L"あ",L"あ２",L"a"});
             pick(rig.serious,{L"真面目",L"まじめ",L"真剣"});
         }
-        if(const int head=Find(pmx,{L"頭"});head>=0)rig.headY=XMVectorGetY(restPos(head));
+        if(const int head=Find(description,{L"頭"});head>=0)rig.headY=XMVectorGetY(restPos(head));
         else rig.headY=rig.shoulderY+0.25f*rig.legLength;
         // The mouth: where the vertices the あ morph moves are (their middle, weighted by how far
         // each moves), at the front of the lips. A group morph is followed to the vertex morphs
@@ -417,23 +410,21 @@ namespace MikuMikuDesktopPerch
             XMVECTOR sum=XMVectorZero();
             float weight=0,front=1e9f;
             auto gather=[&](auto&& self,int index,float ratio,int depth)->void{
-                if(index<0||index>=static_cast<int>(pmx.morphs.size())||depth>4||ratio<=0)return;
-                const auto& morph=pmx.morphs[index];
-                if(morph.kind==0)
+                if(index<0||index>=static_cast<int>(description.morphs.size())||depth>4||ratio<=0)return;
+                const auto& morph=description.morphs[index];
+                if(!morph.groupOffsets.empty())
                 {
-                    const auto* group=reinterpret_cast<const PMX::PMXGroupMorphOffset*>(morph.offsets.data());
-                    for(int j=0;j<morph.offsetCount;++j)self(self,group[j].morph,ratio*group[j].ratio,depth+1);
+                    for(const auto& group:morph.groupOffsets)self(self,group.morph,ratio*group.ratio,depth+1);
                     return;
                 }
-                if(morph.kind!=1)return;
-                const auto* offsets=reinterpret_cast<const PMX::PMXVertexMorphOffset*>(morph.offsets.data());
-                for(int j=0;j<morph.offsetCount;++j)
+                const auto& offsets=morph.vertexOffsets;
+                for(size_t j=0;j<offsets.size();++j)
                 {
                     const int v=offsets[j].vertex;
-                    if(v<0||v>=static_cast<int>(pmx.vertices.size()))continue;
-                    const float moved=ratio*XMVectorGetX(XMVector3Length(XMLoadFloat3(&offsets[j].offset)));
+                    if(v<0||v>=static_cast<int>(description.vertices.size()))continue;
+                    const float moved=ratio*XMVectorGetX(XMVector3Length(RigLoad(&offsets[j].offset)));
                     if(moved<1e-4f)continue;
-                    const XMVECTOR p=XMLoadFloat3(&pmx.vertices[v].position);
+                    const XMVECTOR p=RigLoad(&description.vertices[v].position);
                     sum=XMVectorAdd(sum,XMVectorScale(p,moved));
                     weight+=moved;
                     front=std::min(front,XMVectorGetZ(p));
@@ -452,13 +443,13 @@ namespace MikuMikuDesktopPerch
 
         for(const auto* name:{L"センター",L"上半身2",L"頭",L"左肩",L"右肩",L"左手首",L"右手首",L"左手捩",L"右手捩",
                               L"左つま先ＩＫ",L"右つま先ＩＫ",L"左つま先IK",L"右つま先IK",L"腰"})
-            if(const int bone=Find(pmx,{name});bone>=0)rig.neutral.push_back(bone);
+            if(const int bone=Find(description,{name});bone>=0)rig.neutral.push_back(bone);
 
         // A model without グルーブ lowers its body by センター: groove stands for one past the
         // last bone, and its key is added onto センター's as the pose is written.
         rig.grooveOnCenter=rig.groove<0&&rig.center>=0;
-        if(rig.grooveOnCenter)rig.groove=static_cast<int>(pmx.bones.size());
-        slot.assign(pmx.bones.size()+1,-1);
+        if(rig.grooveOnCenter)rig.groove=static_cast<int>(description.bones.size());
+        slot.assign(description.bones.size()+1,-1);
         auto add=[&](int bone){if(bone>=0&&slot[bone]<0){slot[bone]=static_cast<int>(overrides.size());overrides.push_back(bone);}};
         add(rig.lowerBody);add(rig.upperBody);add(rig.neck);add(rig.groove);
         for(int side=0;side<2;++side){add(rig.legIK[side]);add(rig.leg[side]);add(rig.knee[side]);add(rig.arm[side]);add(rig.elbow[side]);add(rig.armTwist[side]);}
@@ -468,9 +459,9 @@ namespace MikuMikuDesktopPerch
 
     std::wstring GeneratedMotion::Describe() const
     {
-        auto v=[](const XMFLOAT3& a){wchar_t b[64]{};swprintf_s(b,L"(%.2f,%.2f,%.2f)",a.x,a.y,a.z);return std::wstring(b);};
+        auto v=[](const XMFLOAT3& a){wchar_t b[64]{};std::swprintf(b,std::size(b),L"(%.2f,%.2f,%.2f)",a.x,a.y,a.z);return std::wstring(b);};
         wchar_t head[128]{};
-        swprintf_s(head,L"legLength=%.2f thigh=%.2f shin=%.2f groove=%d\n",rig.legLength,rig.thigh,rig.shin,rig.groove);
+        std::swprintf(head,std::size(head),L"legLength=%.2f thigh=%.2f shin=%.2f groove=%d\n",rig.legLength,rig.thigh,rig.shin,rig.groove);
         return std::wstring(head)+
             L"armSwingAxis L="+v(rig.armSwingAxis[0])+L" R="+v(rig.armSwingAxis[1])+L"\n"+
             L"elbowBendAxis L="+v(rig.elbowBendAxis[0])+L" R="+v(rig.elbowBendAxis[1])+L"\n"+
@@ -482,7 +473,6 @@ namespace MikuMikuDesktopPerch
 
     void GeneratedMotion::SetActivity(Activity next,int dir)
     {
-        if(next!=Activity::Sit)chairGrip=false;
         const bool edgePose=next==Activity::Sit||next==Activity::Lie||next==Activity::Hang;
         if(edgePose&&!CanSit())next=Activity::Idle;   // lowering the body needs グルーブ
         const bool gait=next==Activity::Walk||next==Activity::Run;
@@ -650,23 +640,11 @@ namespace MikuMikuDesktopPerch
         }
     }
 
-    void GeneratedMotion::StopLean(bool into,bool room)
-    {
-        if(into&&leanDriven&&lastLean>0)
-        {
-            leanLimit=std::max(0.0f,std::min(leanLimit,lastLean)-2.0f*Deg);
-            ++leanStopCount;
-        }
-        else if(!into&&room)leanLimit=std::min(1.6f,leanLimit+static_cast<float>(10.0*stopDt)*Deg);
-    }
-
     void GeneratedMotion::ClearStops()
     {
         for(auto& side:armStops)for(ArmStop& s:side)s=ArmStop{};
         wristDriven={};
         wristHeld={};
-        leanLimit=1.6f;
-        leanDriven=false;
     }
 
     float GeneratedMotion::IntoBody(FXMVECTOR point,float margin) const
@@ -681,85 +659,6 @@ namespace MikuMikuDesktopPerch
         return std::max(0.0f,z-(front-margin));
     }
 
-    void GeneratedMotion::HandWithinReach(const std::vector<Key>& keys,int side,XMVECTOR& fingers,XMVECTOR& palm,XMVECTOR& little) const
-    {
-        if(rig.wrist[side]<0||rig.arm[side]<0||rig.elbow[side]<0)return;
-        auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&keys[slot[bone]].rotation):XMQuaternionIdentity();};
-        const XMVECTOR forearm=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(
-            turn(rig.elbow[side]),turn(rig.armTwist[side])),turn(rig.arm[side])),turn(rig.shoulder[side])),turn(rig.upperBody));
-        const XMMATRIX now=HandFrame(XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[side]),forearm),XMVector3Rotate(XMLoadFloat3(&rig.palmRestNormal[side]),forearm));
-        const XMVECTOR aim=XMQuaternionRotationMatrix(XMMatrixTranspose(now)*HandFrame(fingers,palm));
-        const XMVECTOR hand=XMQuaternionNormalize(XMQuaternionMultiply(XMQuaternionMultiply(forearm,aim),XMQuaternionInverse(forearm)));
-        // Its twist about the forearm (手捩) and the rest (手首), each held within reach.
-        const XMVECTOR axis=XMVector3Normalize(XMLoadFloat3(&rig.elbowTwistAxis[side]));
-        const XMVECTOR along=XMVectorScale(axis,XMVectorGetX(XMVector3Dot(hand,axis)));
-        XMVECTOR t=XMVectorSelect(XMVectorSplatW(hand),along,XMVectorSelectControl(1,1,1,0));
-        t=XMVectorGetX(XMVector4LengthSq(t))<1e-8f?XMQuaternionIdentity():XMQuaternionNormalize(t);
-        XMVECTOR rest=XMQuaternionNormalize(XMQuaternionMultiply(hand,XMQuaternionInverse(t)));
-        auto angleAxis=[](FXMVECTOR q,XMVECTOR& k)->float{
-            XMVECTOR r=q;
-            if(XMVectorGetW(r)<0)r=XMVectorNegate(r);
-            const XMVECTOR v=XMVectorSelect(XMVectorZero(),r,XMVectorSelectControl(1,1,1,0));
-            const float sn=XMVectorGetX(XMVector3Length(v));
-            k=sn>1e-6f?XMVectorScale(v,1/sn):XMVectorSet(1,0,0,0);
-            return 2*std::atan2(sn,XMVectorGetW(r));
-        };
-        XMVECTOR kt,kr;
-        const float at=angleAxis(t,kt),ar=angleAxis(rest,kr);
-        t=XMQuaternionRotationNormal(kt,std::min(at,80*Deg));
-        const XMVECTOR l=XMLoadFloat3(&rig.littleRestDir[side]),n=XMLoadFloat3(&rig.palmRestNormal[side]),f=XMLoadFloat3(&rig.handRestDir[side]);
-        const XMVECTOR r=XMVectorScale(kr,ar);
-        const float rf=std::clamp(XMVectorGetX(XMVector3Dot(r,l)),-60*Deg,60*Deg),rs=std::clamp(XMVectorGetX(XMVector3Dot(r,n)),-28*Deg,28*Deg),ra=XMVectorGetX(XMVector3Dot(r,f));
-        const XMVECTOR r2=XMVectorAdd(XMVectorAdd(XMVectorScale(l,rf),XMVectorScale(n,rs)),XMVectorScale(f,ra));
-        const float a2=XMVectorGetX(XMVector3Length(r2));
-        rest=a2>1e-6f?XMQuaternionRotationNormal(XMVectorScale(r2,1/a2),a2):XMQuaternionIdentity();
-        // The hand's own lines through 手首, then 手捩, then the forearm.
-        auto pose=[&](const XMFLOAT3& v){return XMVector3Rotate(XMVector3Rotate(XMVector3Rotate(XMLoadFloat3(&v),rest),t),forearm);};
-        fingers=pose(rig.handRestDir[side]);
-        palm=pose(rig.palmRestNormal[side]);
-        little=pose(rig.littleRestDir[side]);
-    }
-
-    XMVECTOR GeneratedMotion::ElbowAt(const std::vector<Key>& keys,int side) const
-    {
-        const XMVECTOR sh=rig.shoulder[side]>=0&&slot[rig.shoulder[side]]>=0?XMLoadFloat4(&keys[slot[rig.shoulder[side]]].rotation):XMQuaternionIdentity();
-        const XMVECTOR arm=XMQuaternionMultiply(XMLoadFloat4(&keys[slot[rig.arm[side]]].rotation),sh);
-        XMVECTOR root=XMLoadFloat3(&rig.shoulderPos[side]);
-        if(rig.shoulder[side]>=0){const XMVECTOR pivot=XMLoadFloat3(&rig.claviclePos[side]);root=XMVectorAdd(pivot,XMVector3Rotate(XMVectorSubtract(root,pivot),sh));}
-        return XMVectorAdd(root,XMVector3Rotate(XMVectorScale(XMLoadFloat3(&rig.armRestDir[side]),rig.upperArm),arm));
-    }
-
-    void GeneratedMotion::WristStrain(const std::vector<Key>& keys,int side,FXMVECTOR fingers,FXMVECTOR palm,float& bend,float& twist,float& flex,float& sideways) const
-    {
-        // As AimHand turns it, without writing it.
-        bend=twist=flex=sideways=0;
-        if(rig.wrist[side]<0||rig.arm[side]<0||rig.elbow[side]<0)return;
-        auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&keys[slot[bone]].rotation):XMQuaternionIdentity();};
-        const XMVECTOR forearm=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(
-            turn(rig.elbow[side]),turn(rig.armTwist[side])),turn(rig.arm[side])),turn(rig.shoulder[side])),turn(rig.upperBody));
-        const XMMATRIX now=HandFrame(XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[side]),forearm),XMVector3Rotate(XMLoadFloat3(&rig.palmRestNormal[side]),forearm));
-        const XMVECTOR aim=XMQuaternionRotationMatrix(XMMatrixTranspose(now)*HandFrame(fingers,palm));
-        XMVECTOR hand=XMQuaternionNormalize(XMQuaternionMultiply(XMQuaternionMultiply(forearm,aim),XMQuaternionInverse(forearm)));
-        const XMVECTOR axis=XMVector3Normalize(XMLoadFloat3(&rig.elbowTwistAxis[side]));
-        const XMVECTOR along=XMVectorScale(axis,XMVectorGetX(XMVector3Dot(hand,axis)));
-        XMVECTOR t=XMVectorSelect(XMVectorSplatW(hand),along,XMVectorSelectControl(1,1,1,0));
-        t=XMVectorGetX(XMVector4LengthSq(t))<1e-8f?XMQuaternionIdentity():XMQuaternionNormalize(t);
-        twist=2*std::acos(std::clamp(std::abs(XMVectorGetW(t)),0.0f,1.0f));
-        XMVECTOR rest=XMQuaternionNormalize(XMQuaternionMultiply(hand,XMQuaternionInverse(t)));
-        if(XMVectorGetW(rest)<0)rest=XMVectorNegate(rest);
-        bend=2*std::acos(std::clamp(XMVectorGetW(rest),0.0f,1.0f));
-        // Its axis against the hand's own (the wrist's frame is the hand's at rest): about the
-        // line across the knuckles it flexes, about the palm's normal it goes sideways.
-        const XMVECTOR v=XMVectorSelect(XMVectorZero(),rest,XMVectorSelectControl(1,1,1,0));
-        const float s=XMVectorGetX(XMVector3Length(v));
-        if(s>1e-6f)
-        {
-            const XMVECTOR k=XMVectorScale(v,1/s);
-            flex=bend*XMVectorGetX(XMVector3Dot(k,XMLoadFloat3(&rig.littleRestDir[side])));
-            sideways=bend*XMVectorGetX(XMVector3Dot(k,XMLoadFloat3(&rig.palmRestNormal[side])));
-        }
-    }
-
     void GeneratedMotion::ReachArm(std::vector<Key>& keys,int side,FXMVECTOR wristTarget,FXMVECTOR pole,float shoulderAmount,bool clear)
     {
         // Off the lap: the hand comes from lying on the thigh, its wrist turned for that.
@@ -771,13 +670,11 @@ namespace MikuMikuDesktopPerch
         // moving the wrist moves the elbow too.
         // Short of a solid it went into before (StopArm).
         XMVECTOR wrist=Stopped(side,wristTarget);
-        const bool whole=clearUpperArm&&clear;
-        if(whole)holdInBody[side]=0;
         if(clear&&!rig.body.empty())
-            for(int pass=0,passes=whole?6:2;pass<passes;++pass)
+            for(int pass=0;pass<2;++pass)
             {
                 std::vector<Key> trial=keys;
-                XMVECTOR elbow=XMVectorZero(),reached=wrist,from=XMLoadFloat3(&rig.shoulderPos[side]);
+                XMVECTOR elbow=XMVectorZero(),reached=wrist;
                 ReachArm(trial,side,wrist,pole,shoulderAmount,false);
                 // Where the elbow went: from the arm's key and the shoulder's.
                 {
@@ -786,36 +683,13 @@ namespace MikuMikuDesktopPerch
                     XMVECTOR root=XMLoadFloat3(&rig.shoulderPos[side]);
                     if(rig.shoulder[side]>=0){const XMVECTOR pivot=XMLoadFloat3(&rig.claviclePos[side]);root=XMVectorAdd(pivot,XMVector3Rotate(XMVectorSubtract(root,pivot),sh));}
                     elbow=XMVectorAdd(root,XMVector3Rotate(XMVectorScale(XMLoadFloat3(&rig.armRestDir[side]),rig.upperArm),arm));
-                    from=root;
                 }
                 const XMVECTOR along=XMVectorSubtract(reached,elbow);
-                float push=0,sideways=0;
+                float push=0;
                 for(float f=0.3f;f<=1.45f;f+=0.15f)
                     push=std::max(push,IntoBody(XMVectorAdd(elbow,XMVectorScale(along,f)),0.045f*rig.legLength));
-                if(whole)
-                {
-                    // The upper arm too, where it has come in from its own shoulder toward the
-                    // middle (beside the body it is where it hangs: the sleeve and the side of
-                    // the chest are not in its way there).
-                    const float out=side==0?1.0f:-1.0f,inside=out*rig.shoulderPos[side].x*0.75f;
-                    const XMVECTOR upper=XMVectorSubtract(elbow,from);
-                    // (With the hand out at her own side the elbow hangs by the body as an arm
-                    // does: only an arm taken in across the body is looked at.)
-                    const bool across=out*XMVectorGetX(wrist)<out*rig.shoulderPos[side].x;
-                    for(float f=0.55f;across&&f<=1.0f;f+=0.15f)
-                    {
-                        const XMVECTOR p=XMVectorAdd(from,XMVectorScale(upper,f));
-                        if(out*XMVectorGetX(p)<inside)sideways=std::max(sideways,IntoBody(p,0.04f*rig.legLength));
-                    }
-                    // The upper arm in: the wrist goes out toward its own side as well as forward
-                    // (forward alone straightens the arm but leaves the elbow before the chest).
-                    push=std::max(push,sideways);
-                    sideways*=out*0.7f;
-                    holdInBody[side]=push/rig.legLength;
-                    if(pass==passes-1)break;   // (the last look only measures what is left)
-                }
                 if(push<=0.002f*rig.legLength)break;
-                wrist=Stopped(side,XMVectorSubtract(wrist,XMVectorSet(-sideways,0,push,0)));
+                wrist=Stopped(side,XMVectorSubtract(wrist,XMVectorSet(0,0,push,0)));
             }
         const float a=rig.upperArm,b=rig.forearm;
         // Two-bone IK from the arm's root: the elbow, and where the wrist gets to.
@@ -921,7 +795,7 @@ namespace MikuMikuDesktopPerch
         switch(gesture)
         {
         case Gesture::Wave:case Gesture::Peace:case Gesture::LookAtPalm:case Gesture::LookAround:case Gesture::HeadTilt:
-        case Gesture::Stretch:case Gesture::TuckHair:case Gesture::Yawn:case Gesture::Think:case Gesture::Ponder:case Gesture::Hum:
+        case Gesture::Stretch:case Gesture::TuckHair:case Gesture::Yawn:case Gesture::Think:case Gesture::Hum:
         case Gesture::LookFar:case Gesture::Cheeks:case Gesture::SwingArm:case Gesture::WristRoll:case Gesture::Shrug:
         case Gesture::Sigh:case Gesture::LookBack:case Gesture::LookDown:case Gesture::LookUp:case Gesture::Glance:
         case Gesture::NeckStretch:case Gesture::Nod:case Gesture::Drowse:case Gesture::Peek:case Gesture::Bounce:
@@ -946,8 +820,7 @@ namespace MikuMikuDesktopPerch
             {L"neck",Gesture::NeckStretch},{L"nod",Gesture::Nod},{L"drowse",Gesture::Drowse},{L"sway",Gesture::Sway},
             {L"twist",Gesture::Twist},{L"peek",Gesture::Peek},{L"bounce",Gesture::Bounce},{L"tap",Gesture::TapFoot},
             {L"pat",Gesture::PatHead},{L"surprised",Gesture::Surprised},{L"curious",Gesture::Curious},{L"shynod",Gesture::ShyNod},
-            {L"oops",Gesture::Oops},{L"ponder",Gesture::Ponder},{L"thumbsup",Gesture::ThumbsUp},
-            {L"present",Gesture::Present},{L"slash",Gesture::Slash},{L"cast",Gesture::Cast}};
+            {L"thumbsup",Gesture::ThumbsUp}};
     }
 
     std::vector<std::pair<std::wstring,std::wstring>> GeneratedMotion::IdleGestureList()
@@ -967,7 +840,8 @@ namespace MikuMikuDesktopPerch
             {L"ひざでリズム",L"Bounce at the knees"},{L"つま先でトントン",L"Tap the toes"}};
         std::vector<std::pair<std::wstring,std::wstring>> list(GestureCount);
         for(const auto& [n,g]:GestureNames)
-            if(const int i=static_cast<int>(g);i>=1&&i<=GestureCount)list[i-1]={n,T(labels[i-1].first,labels[i-1].second)};
+            if(const int i=static_cast<int>(g);i>=1&&i<=GestureCount)
+                list[i-1]={n,labels[i-1].second};
         return list;
     }
 
@@ -987,62 +861,6 @@ namespace MikuMikuDesktopPerch
         return false;
     }
 
-    bool GeneratedMotion::EmoteSeated(const std::wstring& name,double seconds)
-    {
-        if(reaction!=Gesture::None||overrides.empty()||(activity!=Activity::Idle&&activity!=Activity::Sit))return false;
-        static constexpr Gesture upper[]={Gesture::Think,Gesture::Clap,Gesture::Cheeks,Gesture::Surprised,Gesture::Sigh,
-                                          Gesture::ShyNod,Gesture::Curious,Gesture::Oops,Gesture::Ponder,Gesture::ThumbsUp};
-        for(const auto& [n,g]:GestureNames)
-            if(name==n&&std::find(std::begin(upper),std::end(upper),g)!=std::end(upper))
-            {
-                reaction=g;reactionCut=-1;
-                reactionSide=Random01()<0.5f?0:1;
-                reactionTime=0;
-                reactionLength=std::max(seconds,SlowBlendIn+SlowBlendOut);
-                reactionWeight=0;
-                reactionSlow=true;
-                return true;
-            }
-        return false;
-    }
-
-    bool GeneratedMotion::Present(int side,double seconds)
-    {
-        if(overrides.empty()||activity!=Activity::Idle)return false;
-        reaction=Gesture::Present;reactionCut=-1;
-        reactionSide=side==0?0:1;
-        reactionTime=0;
-        reactionLength=seconds;
-        reactionWeight=0;
-        return true;
-    }
-
-    bool GeneratedMotion::Reach(int side,const XMFLOAT3& fromHead,double seconds,bool tap,bool cast)
-    {
-        if(overrides.empty()||(activity!=Activity::Idle&&activity!=Activity::Sit))return false;
-        if(reaction!=Gesture::None&&reaction!=Gesture::Reach)return false;
-        reaction=Gesture::Reach;reactionCut=-1;reactionSlow=false;
-        reactionSide=side==0?0:1;
-        reachOffset=fromHead;
-        reachTap=tap;
-        reachCast=cast&&!tap;
-        reactionTime=0;
-        reactionLength=seconds;
-        reactionWeight=0;
-        return true;
-    }
-
-    bool GeneratedMotion::Strike(bool magic)
-    {
-        if(overrides.empty()||activity!=Activity::Idle)return false;
-        reaction=magic?Gesture::Cast:Gesture::Slash;reactionCut=-1;
-        reactionSide=1;
-        reactionTime=0;
-        reactionLength=magic?1.25:1.15;
-        reactionWeight=0;
-        return true;
-    }
-
     void GeneratedMotion::EndGestures()
     {
         // Each fades out from the weight it has now.
@@ -1058,7 +876,7 @@ namespace MikuMikuDesktopPerch
     void GeneratedMotion::ClearGestures()
     {
         gesture=Gesture::None;gestureWeight=0;gestureCut=-1;frozenAt=-1;
-        reaction=Gesture::None;reactionWeight=0;reactionCut=-1;reactionTime=reactionLength=0;reactionSlow=false;
+        reaction=Gesture::None;reactionWeight=0;reactionCut=-1;reactionTime=reactionLength=0;
         morphOut.clear();
         reactionMorphs.clear();
         clipRequest=-1;
@@ -1076,6 +894,23 @@ namespace MikuMikuDesktopPerch
             {
                 gesture=g;gestureSide=0;gestureTime=0;gestureLength=1e9;frozenAt=-1;gestureCut=-1;
                 if(at!=std::wstring::npos){frozenAt=std::stod(name.substr(at+1));gestureLength=GestureLengths(g)[1];}
+                return true;
+            }
+        return false;
+    }
+
+    bool GeneratedMotion::PlayGesture(const std::wstring& name)
+    {
+        if(activity!=Activity::Idle||overrides.empty())return false;
+        for(const auto& [key,g]:GestureNames)
+            if(key==name&&static_cast<int>(g)<=GestureCount)
+            {
+                ClearGestures();
+                gesture=g;
+                gestureTime=0;
+                gestureSide=Random01()<0.5f?0:1;
+                const auto range=GestureLengths(g);
+                gestureLength=range[0]+(range[1]-range[0])*Random01();
                 return true;
             }
         return false;
@@ -1173,146 +1008,21 @@ namespace MikuMikuDesktopPerch
             face(rig.wink,1.0f);
             face(rig.smileMouth,0.5f);
             break;
+        case Gesture::ThumbsUp:
+            ReachArm(g,s,XMVectorSet(out*0.20f*L,S.y-0.20f*L,S.z-0.48f*L,0),
+                     XMVectorSet(out,-1,0.4f,0),0.5f);
+            AimHand(g,s,XMVectorSet(-out*0.25f,0,-1,0),XMVectorSet(-out,0,0.05f,0));
+            CurlFingers(g,s,{1.0f,1.0f,1.0f,1.0f});
+            neck(-3.0f*Deg,0,-out*6.0f*Deg);
+            face(rig.smileEyes,1.0f);
+            face(rig.smileMouth,0.8f);
+            break;
         case Gesture::HandsBehind:
             // Both hands behind the back, chest a little out.
             both([&](int side,float o){ReachArm(g,side,XMVectorSet(o*0.05f*L,hipY+0.03f*L,hipZ+0.15f*L,0),XMVectorSet(o*0.8f,-0.2f,1,0));CurlFingers(g,side,{0.4f,0.4f,0.4f,0.4f});});
             SetRotation(g,rig.upperBody,XMQuaternionRotationRollPitchYaw(3.0f*Deg,0,0));
             neck(2.0f*Deg,0,0);
             break;
-        case Gesture::Reach:
-        {
-            // The arm out to the point, palm down, fingers bent as if picking a tile up, eyes
-            // on it. Out of reach: leaning forward from the waist, the hand stopping short.
-            // From a seat the hand first comes up in front of the chest, the elbow back (clear of
-            // a table's edge), then goes out; and back the same way before it lets go.
-            const XMVECTOR shoulder=XMLoadFloat3(&S);
-            const XMVECTOR pivot=XMVectorSet(0,hipY,hipZ,0);
-            const float extend=Smooth(std::clamp(std::min((a-0.3f)/0.3f,(len-static_cast<float>(ReactionBlendOut)-0.05f-a)/0.3f),0.0f,1.0f));
-            const XMVECTOR close=XMVectorSet(S.x+out*0.02f*L,S.y-0.20f*L,S.z-0.14f*L,0);
-            XMVECTOR goal=XMVectorAdd(XMVectorSet(0,rig.headY,S.z,0),XMLoadFloat3(&reachOffset));
-            if(reachTap)
-            {
-                // A light pat from above: out a little way toward it and a little up, then down
-                // and up again at the touch.
-                const XMVECTOR way=XMVectorMultiply(XMVectorSubtract(goal,close),XMVectorSet(1,0,1,0));
-                const float n=std::max(XMVectorGetX(XMVector3Length(way)),1e-4f);
-                const float pat=std::sin(std::clamp((a-0.5f)/0.3f,0.0f,1.0f)*XM_PI);
-                goal=XMVectorAdd(XMVectorAdd(close,XMVectorScale(way,std::min(n,0.12f*L)/n)),XMVectorSet(0,(0.06f-0.08f*pat)*L,0,0));
-            }
-            XMVECTOR target=XMVectorLerp(close,goal,extend);
-            const float reach=rig.upperArm+0.75f*rig.foreArm;   // to the wrist (foreArm reaches the fingertips)
-            const float d=XMVectorGetX(XMVector3Length(XMVectorSubtract(target,shoulder)));
-            lastLean=reachTap?0.0f:std::clamp((d-0.85f*reach)/(0.8f*reach),0.0f,1.0f)*22.0f*Deg;
-            leanDriven=true;
-            const float lean=std::min(lastLean,leanLimit);   // no further into a solid (StopLean)
-            turn(rig.upperBody,-lean,0,0);
-            // Where the point is as the leaning body sees it.
-            target=XMVectorAdd(pivot,XMVector3Transform(XMVectorSubtract(target,pivot),XMMatrixRotationX(lean)));
-            const XMVECTOR to=XMVectorSubtract(target,shoulder);
-            const float far=0.95f*reach,dist=XMVectorGetX(XMVector3Length(to));
-            if(dist>far)target=XMVectorAdd(shoulder,XMVectorScale(to,far/dist));
-            ReachArm(g,s,target,XMVectorLerp(XMVectorSet(out*0.6f,-1,0.9f,0),XMVectorSet(out,-1,0.3f,0),extend),0.6f,true);
-            if(reachTap)
-            {
-                // The hand flat and relaxed, palm down, for the pat.
-                AimHand(g,s,XMVectorSet(-out*0.15f,-0.3f,-1,0),XMVectorSet(0,-1,0,0));
-                CurlFingers(g,s,{0.12f,0.15f,0.2f,0.25f});
-            }
-            else if(reachCast)
-            {
-                // The hand open, its palm turned to the front (toward the point, only a little
-                // down), the fingers up: a spell cast at it.
-                const XMVECTOR way=XMVector3Normalize(XMVectorMultiply(XMVectorSubtract(target,shoulder),XMVectorSet(1,0.3f,1,0)));
-                const XMVECTOR up=XMVectorSet(-out*0.15f,1,0,0);
-                const XMVECTOR fingers=XMVector3Normalize(XMVectorSubtract(up,XMVectorScale(way,XMVectorGetX(XMVector3Dot(up,way)))));
-                AimHand(g,s,fingers,way);
-                CurlFingers(g,s,{0.05f,0.06f,0.08f,0.1f});
-            }
-            else
-            {
-                AimHand(g,s,XMVectorSet(-out*0.1f,-0.22f,-1,0),XMVectorSet(0,-1,0,0));   // fingers only a little down, clear of the table
-                CurlFingers(g,s,{0.35f,0.4f,0.45f,0.5f});
-            }
-            neck(-16.0f*Deg+lean*0.3f,0,0);
-            break;
-        }
-        case Gesture::Present:
-            // The forearm held out level in front at the waist, the palm up and open (a thing
-            // shown on it), eyes on it and a little smile.
-            ReachArm(g,s,XMVectorSet(out*0.10f*L,S.y-0.34f*L,S.z-0.36f*L,0),XMVectorSet(out,-1,0.3f,0));
-            AimHand(g,s,XMVectorSet(-out*0.15f,0.05f,-1,0),XMVectorSet(0,1,0,0));
-            CurlFingers(g,s,{0.06f,0.06f,0.08f,0.1f});
-            neck(-16.0f*Deg,-out*14.0f*Deg,0);
-            face(rig.smileMouth,0.4f);
-            break;
-        case Gesture::Slash:
-        {
-            // A full-strength cut at what stands in front of her. She draws the sword in her fist
-            // up over her shoulder, leaning back and turning that shoulder away; then steps in
-            // with that foot, sinks, and brings it down hard in front of her (quicker and quicker
-            // to the blow), the body leaning into it and the other arm swinging back. She holds
-            // the follow-through a moment, then eases up.
-            const float hit=static_cast<float>(StrikeHit);
-            const float wind=ramp(0.0f,hit-0.12f);
-            const float c=std::clamp((a-(hit-0.10f))/0.10f,0.0f,1.0f);
-            const float cut=c*c;
-            const float settle=ramp(hit+0.30f,0.45f);
-            const float lunge=Smooth(c)*(1.0f-0.6f*settle);
-            const float back=wind*(1.0f-Smooth(c));
-            const XMVECTOR up=XMVectorSet(S.x+out*0.08f*L,S.y+0.40f*L,S.z+0.10f*L,0);
-            const XMVECTOR down=XMVectorSet(-out*0.03f*L,hipY+0.14f*L,S.z-0.66f*L,0);
-            const XMVECTOR wrist=XMVectorAdd(mix(up,down,cut),XMVectorSet(0,0.08f*L*std::sin(XM_PI*cut),-0.18f*L*std::sin(XM_PI*cut),0));
-            ReachArm(g,s,wrist,mix(XMVectorSet(out,0.5f,0.6f,0),XMVectorSet(out,-0.3f,0.5f,0),cut),1.0f,true);
-            CurlFingers(g,s,{0.95f,0.95f,0.95f,0.95f});
-            hang(1-s,-30.0f*Deg*lunge+10.0f*Deg*back,12.0f*Deg,(25.0f+20.0f*lunge)*Deg);
-            CurlFingers(g,1-s,{0.6f,0.65f,0.7f,0.75f});
-            turn(rig.upperBody,(10.0f*back-32.0f*lunge)*Deg,out*(-26.0f*back+14.0f*lunge)*Deg,0);
-            turn(rig.lowerBody,0,out*(-8.0f*back+6.0f*lunge)*Deg,0);
-            neck((-6.0f*back+10.0f*lunge)*Deg,-out*(-14.0f*back+8.0f*lunge)*Deg,0);
-            // The step in: the sword side's foot forward (up a little on the way), the hips after
-            // it and lower.
-            if(rig.legIK[s]>=0)
-            {
-                auto& k=KeyOf(g,rig.legIK[s]).position;
-                k.z-=0.38f*L*lunge;k.y+=0.08f*L*std::sin(XM_PI*c);
-            }
-            if(rig.center>=0)KeyOf(g,rig.center).position.z-=0.18f*L*lunge;
-            if(rig.groove>=0)KeyOf(g,rig.groove).position.y-=0.03f*L*back+0.08f*L*lunge;
-            face(rig.mouthOpen,0.5f*Smooth(c)*(1.0f-settle));
-            break;
-        }
-        case Gesture::Cast:
-        {
-            // A full-strength spell with both hands: drawn back to her side, palms together as
-            // the power gathers (she sinks and leans back), then thrust out in front, palms
-            // forward, with a step in and the body leaning after them. Held, then eased off.
-            const float hit=static_cast<float>(StrikeHit);
-            const float charge=ramp(0.0f,hit-0.08f);
-            const float c=std::clamp((a-(hit-0.08f))/0.08f,0.0f,1.0f);
-            const float push=1.0f-(1.0f-c)*(1.0f-c);
-            const float settle=ramp(hit+0.35f,0.45f);
-            const float thrust=push*(1.0f-0.5f*settle);
-            const float back=charge*(1.0f-push);
-            both([&](int side,float o){
-                const XMVECTOR drawn=XMVectorSet(out*0.22f*L+o*0.03f*L,S.y-0.24f*L,S.z+0.02f*L,0);
-                const XMVECTOR front=XMVectorSet(o*0.06f*L,S.y-0.04f*L,S.z-0.70f*L,0);
-                ReachArm(g,side,mix(drawn,front,push),XMVectorSet(o,-0.6f,0.4f,0),1.0f,true);
-                AimHand(g,side,XMVector3Normalize(mix(XMVectorSet(0,0.2f,-1,0),XMVectorSet(-o*0.15f,1,-0.3f,0),push)),
-                        XMVector3Normalize(mix(XMVectorSet(-o,0,0,0),XMVectorSet(0,0,-1,0),push)));
-                CurlFingers(g,side,{0.05f,0.05f,0.08f,0.1f});
-            });
-            turn(rig.upperBody,(10.0f*back-26.0f*thrust)*Deg,-out*20.0f*Deg*back,0);
-            neck((-5.0f*back+8.0f*thrust)*Deg,out*12.0f*Deg*back,0);
-            if(rig.legIK[s]>=0)
-            {
-                auto& k=KeyOf(g,rig.legIK[s]).position;
-                k.z-=0.26f*L*thrust;k.y+=0.06f*L*std::sin(XM_PI*c);
-            }
-            if(rig.center>=0)KeyOf(g,rig.center).position.z-=0.12f*L*thrust;
-            if(rig.groove>=0)KeyOf(g,rig.groove).position.y-=0.06f*L*back+0.06f*L*thrust;
-            face(rig.mouthOpen,0.4f*push*(1.0f-settle));
-            break;
-        }
         case Gesture::LookAtPalm:
             // Looking down at the open palm held in front of the chest.
             ReachArm(g,s,XMVectorSet(out*0.06f*L,S.y-0.16f*L,S.z-0.40f*L,0),XMVectorSet(out,-1,-0.1f,0));
@@ -1421,19 +1131,6 @@ namespace MikuMikuDesktopPerch
             CurlFingers(g,1-s,{0.3f,0.3f,0.35f,0.35f});
             neck(5.0f*Deg,out*8.0f*Deg,-out*9.0f*Deg+out*3.0f*Deg*std::sin(XM_2PI*a/3.0f));
             break;
-        case Gesture::Ponder:
-        {
-            // Pondering what is in front (her tiles): a hand at the chin as in Think, the head
-            // bowed toward them and tilted a little, a serious face.
-            const float pitch=-22.0f*Deg,yawAngle=out*4.0f*Deg;
-            ReachArm(g,s,withHead(XMVectorSet(out*0.03f*L,rig.headY-0.10f*L,faceZ-0.12f*L,0),pitch,yawAngle),XMVectorSet(out*0.3f,-1,0,0),0.5f);
-            CurlFingers(g,s,{0.5f,0.6f,0.8f,0.8f});
-            ReachArm(g,1-s,XMVectorSet(-out*0.03f*L,S.y-0.34f*L,S.z-0.22f*L,0),XMVectorSet(-out,-0.35f,0.25f,0),1.0f,true);
-            CurlFingers(g,1-s,{0.3f,0.3f,0.35f,0.35f});
-            neck(pitch,yawAngle,-out*5.0f*Deg+out*2.0f*Deg*std::sin(XM_2PI*a/3.0f));
-            face(rig.serious,0.5f);
-            break;
-        }
         case Gesture::Hum:
         {
             // Humming along: the body sways gently side to side with a soft smile.
@@ -1506,31 +1203,6 @@ namespace MikuMikuDesktopPerch
             face(rig.mouthOpen,0.6f*(1-relief));
             face(rig.smileEyes,0.9f*relief);
             face(rig.smileMouth,0.6f*relief);
-            break;
-        }
-        case Gesture::ThumbsUp:
-            // A thumb up: the fist held out in front of the chest, the fingers curled and the
-            // thumb (left as it rests) standing up, the palm turned in; a big smile, the head
-            // tilted a little toward it.
-            ReachArm(g,s,XMVectorSet(out*0.20f*L,S.y-0.20f*L,S.z-0.48f*L,0),XMVectorSet(out,-1,0.4f,0),0.5f);
-            AimHand(g,s,XMVectorSet(-out*0.25f,0,-1,0),XMVectorSet(-out,0,0.05f,0));
-            CurlFingers(g,s,{1.0f,1.0f,1.0f,1.0f});
-            neck(-3.0f*Deg,0,-out*6.0f*Deg);
-            face(rig.smileEyes,1.0f);
-            face(rig.smileMouth,0.8f);
-            break;
-        case Gesture::Oops:
-            // "Oops" (あちゃー): a hand to the forehead, palm on it, the head dropping and
-            // tilting into the hand, the eyes shut with a wry smile, the shoulders down a little.
-        {
-            const float pitch=-12.0f*Deg,yawAngle=out*6.0f*Deg;
-            ReachArm(g,s,withHead(XMVectorSet(out*0.07f*L,rig.headY+0.05f*L,faceZ-0.07f*L,0),pitch,yawAngle),XMVectorSet(out,-0.5f,0.2f,0),0.5f);
-            AimHand(g,s,XMVectorSet(-out*0.7f,0.45f,-0.2f,0),XMVectorSet(0,0.1f,1,0));
-            CurlFingers(g,s,{0.12f,0.15f,0.2f,0.25f});
-            shoulders(-3.0f*Deg,0);
-            neck(pitch,yawAngle,-out*7.0f*Deg);
-            face(rig.eyesClosed,0.8f);
-            face(rig.smileMouth,0.25f);
             break;
         }
         case Gesture::Curious:
@@ -1847,12 +1519,10 @@ namespace MikuMikuDesktopPerch
         if(activity!=Activity::Idle&&activity!=Activity::Sit&&activity!=Activity::Hang)
             reactionLength=std::min(reactionLength,reactionTime+0.5);
         if(reactionCut>=0)reactionCut-=dt;
-        if(reactionTime>=reactionLength||(reactionCut<=0&&reactionCut>-1)){reaction=Gesture::None;reactionWeight=0;reactionCut=-1;reactionSlow=false;return;}
-        // EmoteSeated's gestures ease in and out slowly; the others come quickly.
-        const double blendIn=reactionSlow?SlowBlendIn:reaction==Gesture::Slash||reaction==Gesture::Cast?0.15:reaction==Gesture::Surprised?0.12:0.3;
-        const double blendOut=reactionSlow?SlowBlendOut:ReactionBlendOut;
-        const float ramp=static_cast<float>(std::min({reactionTime/blendIn,(reactionLength-reactionTime)/blendOut,1.0}));
-        reactionWeight=reactionSlow?Smoother(ramp):Smooth(ramp);
+        if(reactionTime>=reactionLength||(reactionCut<=0&&reactionCut>-1)){reaction=Gesture::None;reactionWeight=0;reactionCut=-1;return;}
+        const double blendIn=reaction==Gesture::Surprised?0.12:0.3;
+        const float ramp=static_cast<float>(std::min({reactionTime/blendIn,(reactionLength-reactionTime)/ReactionBlendOut,1.0}));
+        reactionWeight=Smooth(ramp);
         if(reactionCut>0)reactionWeight*=Smooth(static_cast<float>(reactionCut/CutBlend));
         std::vector<Key> g=keys;
         PoseGesture(reaction,reactionTime,reactionLength,reactionSide,reactionWeight,g,reactionMorphs);
@@ -1860,714 +1530,6 @@ namespace MikuMikuDesktopPerch
         {
             XMStoreFloat4(&keys[i].rotation,XMQuaternionSlerp(XMLoadFloat4(&keys[i].rotation),XMLoadFloat4(&g[i].rotation),reactionWeight));
             XMStoreFloat3(&keys[i].position,XMVectorLerp(XMLoadFloat3(&keys[i].position),XMLoadFloat3(&g[i].position),reactionWeight));
-        }
-    }
-
-    void GeneratedMotion::Hold(int side,const XMFLOAT3& wrist,bool on,int style)
-    {
-        if(side<0||side>1)return;
-        holds[side].on=on;
-        if(on){holds[side].wrist=wrist;holds[side].upright=style==1||style==2;holds[side].raised=style==2;holds[side].wholeArm=style==3||style==4;holds[side].swinging=style==4;}
-    }
-
-    void GeneratedMotion::HoldPose(int side,const std::array<XMFLOAT4,5>* keys)
-    {
-        if(side<0||side>1)return;
-        holds[side].posed=keys!=nullptr;
-        if(keys)holds[side].pose=*keys;
-    }
-
-    void GeneratedMotion::ApplyHold(std::vector<Key>& keys,double dt)
-    {
-        for(int s=0;s<2;++s)
-        {
-            HoldArm& h=holds[s];
-            h.weight=std::clamp(h.weight+static_cast<float>(dt/0.4)*(h.on?1.0f:-1.0f),0.0f,1.0f);
-            if(h.weight<=0||rig.arm[s]<0||overrides.empty())continue;
-            const float weight=Smooth(h.weight),out=s==0?1.0f:-1.0f;
-            std::vector<Key> g=keys;
-            // The other arm, when it holds nothing, hangs loose at her side, nearly straight:
-            // bent forward (as she stands, or in a gesture still playing) it would reach into what
-            // she leans over, and the stops would then keep her from leaning far enough to reach.
-            if(const int o=1-s;!h.upright&&!h.wholeArm&&rig.arm[o]>=0&&!holds[o].on)
-            {
-                SetRotation(g,rig.arm[o],XMQuaternionRotationRollPitchYaw(0,0,rig.armLower[o]));
-                if(rig.elbow[o]>=0)SetRotation(g,rig.elbow[o],Rotation(rig.elbowBendAxis[o],10.0f*Deg));
-                if(rig.armTwist[o]>=0)SetRotation(g,rig.armTwist[o],XMQuaternionIdentity());
-                for(const int bone:{rig.wrist[o],rig.handTwist[o]})
-                    if(bone>=0&&slot[bone]>=0)SetRotation(g,bone,XMQuaternionIdentity());
-            }
-            const XMVECTOR shoulder=XMLoadFloat3(&rig.shoulderPos[s]);
-            const float hipY=(rig.hipRest[0].y+rig.hipRest[1].y)*0.5f,hipZ=(rig.hipRest[0].z+rig.hipRest[1].z)*0.5f;
-            // The point her upper body bends about: for a ball swung (style 4, bent far over for it), the
-            // 上半身 bone itself, where the lean is put on (about the hips' height, the hand missed the
-            // ball by several centimetres at a 60° bend).
-            const XMVECTOR pivot=h.swinging&&rig.upperBody>=0?XMVectorSet(0,rig.upperBodyRest.y,rig.upperBodyRest.z,0):XMVectorSet(0,hipY,hipZ,0);
-            // The wrist is asked for where she is (model space, her walks' travel included); the
-            // arm is worked out from where her body is before that travel goes on (AddRootOffset).
-            XMVECTOR target=XMVectorSubtract(XMLoadFloat3(&h.wrist),XMVectorSet(rootOffset,0,0,0));
-            // The body moved for the stroke (style 3): the arm is worked out from where that puts it.
-            const XMVECTOR moved=h.wholeArm?XMVectorSet(0,-h.body[0],-h.body[1],0):XMVectorZero();
-            // Walking with it held (style 4): the walk's own bob and sway of the body (グルーブ,
-            // センター) move the shoulders too, so the hands are sent allowing for them (else both
-            // missed by several centimetres, and the other hand, sent to the ball in the first,
-            // twice as far).
-            XMVECTOR shift=moved;
-            if(h.gaitFeet)
-            {
-                if(rig.groove>=0&&slot[rig.groove]>=0)shift=XMVectorAdd(shift,XMLoadFloat3(&KeyOf(keys,rig.groove).position));
-                if(rig.center>=0&&slot[rig.center]>=0)shift=XMVectorAdd(shift,XMLoadFloat3(&KeyOf(keys,rig.center).position));
-            }
-            target=XMVectorSubtract(target,shift);
-            // Held up while sitting: the body is lowered (グルーブ), and the arm is worked out
-            // from where the shoulders are standing.
-            if((h.upright||activity==Activity::Sit)&&rig.groove>=0)target=XMVectorSubtract(target,XMLoadFloat3(&KeyOf(keys,rig.groove).position));
-            // Bent forward from the waist over the table as one plays, further toward a point
-            // far off (no further into a solid).
-            const float reach=rig.upperArm+0.75f*rig.foreArm;
-            const float d=XMVectorGetX(XMVector3Length(XMVectorSubtract(target,shoulder)));
-            float lean=0;
-            if(!h.upright)
-            {
-                lastLean=(18.0f+std::clamp((d-0.7f*reach)/(0.8f*reach),0.0f,1.0f)*17.0f)*Deg;
-                leanDriven=true;
-                lean=std::min(lastLean,leanLimit);
-                if(h.wholeArm)lean+=h.body[3];
-            }
-            // Turned from the waist toward the hand's way (part of it, eased: the shoulders lead
-            // the arm a little, and the legs stay as they are).
-            const float dx=XMVectorGetX(target)-XMVectorGetX(pivot),dz=XMVectorGetZ(target)-XMVectorGetZ(pivot);
-            const float twist=h.upright?0.0f:std::clamp(0.45f*std::atan2(-dx,std::max(-dz,0.1f*reach)),-22.0f*Deg,22.0f*Deg);
-            h.twist+=(twist-h.twist)*static_cast<float>(1.0-std::exp(-dt/0.22));
-            // Only that lean and turn: the idle motion's sway of the upper body would carry the hand about.
-            const XMVECTOR bend=XMQuaternionRotationRollPitchYaw(-lean,h.wholeArm?std::clamp(h.twist+h.body[2],-55.0f*Deg,55.0f*Deg):h.twist,0);
-            if(rig.upperBody>=0&&!h.upright)XMStoreFloat4(&KeyOf(g,rig.upperBody).rotation,bend);
-            if(h.wholeArm)
-            {
-                if(rig.groove>=0&&slot[rig.groove]>=0)
-                {
-                    XMFLOAT3& at=KeyOf(g,rig.groove).position;
-                    XMStoreFloat3(&at,XMVectorAdd(XMLoadFloat3(&at),moved));
-                }
-                if(rig.lowerBody>=0&&slot[rig.lowerBody]>=0&&!h.gaitFeet)SetRotation(g,rig.lowerBody,XMQuaternionRotationRollPitchYaw(0,h.body[4],0));
-            }
-            // Where the point is as the bent body sees it, and no further than the arm goes.
-            target=XMVectorAdd(pivot,XMVector3Rotate(XMVectorSubtract(target,pivot),XMQuaternionConjugate(bend)));
-            const XMVECTOR to=XMVectorSubtract(target,shoulder);
-            // (A ball swung on a straight arm: as far as the whole arm goes.)
-            const float far=h.swinging?0.995f*(rig.upperArm+rig.forearm):(h.wholeArm?0.99f:0.95f)*reach,dist=XMVectorGetX(XMVector3Length(to));
-            if(dist>far)
-            {
-                // Out of reach: short of it across and along, at its height (the hand stays over
-                // the table instead of dropping toward it on the line from the shoulder).
-                const float y=XMVectorGetY(to),flat=std::sqrt(std::max(0.0f,dist*dist-y*y));
-                if(std::abs(y)<far&&flat>1e-4f)
-                {
-                    const float keep=std::sqrt(far*far-y*y)/flat;
-                    target=XMVectorAdd(shoulder,XMVectorSet(XMVectorGetX(to)*keep,y,XMVectorGetZ(to)*keep,0));
-                }
-                else target=XMVectorAdd(shoulder,XMVectorScale(to,far/dist));
-            }
-            // The elbow out and a little down, the hand flat over the grip (or the arm as posed).
-            if(h.raised&&h.posed)
-            {
-                const int bones[5]={rig.arm[s],rig.armTwist[s],rig.elbow[s],rig.handTwist[s],rig.wrist[s]};
-                for(int k=0;k<5;++k)if(bones[k]>=0&&slot[bones[k]]>=0)SetRotation(g,bones[k],XMLoadFloat4(&h.pose[static_cast<size_t>(k)]));
-                // The pose was made on one model: on one with wider shoulders the hands would
-                // stay apart. Where its palm comes to (forward along the arm, as the rest pose
-                // lies), and the arm turned in about the upright at the shoulder till the palm
-                // reaches the middle (never out: crossed a little is as posed).
-                auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&g[slot[bone]].rotation):XMQuaternionIdentity();};
-                const XMVECTOR parent=XMQuaternionMultiply(turn(rig.shoulder[s]),turn(rig.upperBody));
-                const XMVECTOR armW=XMQuaternionMultiply(turn(rig.arm[s]),parent);
-                const XMVECTOR foreW=XMQuaternionMultiply(XMQuaternionMultiply(turn(rig.elbow[s]),turn(rig.armTwist[s])),armW);
-                const XMVECTOR handW=XMQuaternionMultiply(XMQuaternionMultiply(turn(rig.wrist[s]),turn(rig.handTwist[s])),foreW);
-                const XMVECTOR dir=XMLoadFloat3(&rig.armRestDir[s]);
-                const XMVECTOR root=XMLoadFloat3(&rig.shoulderPos[s]);
-                const XMVECTOR elbowAt=XMVectorAdd(root,XMVector3Rotate(XMVectorScale(dir,rig.upperArm),armW));
-                const XMVECTOR wristAt=XMVectorAdd(elbowAt,XMVector3Rotate(XMVectorScale(dir,rig.forearm),foreW));
-                const XMVECTOR palmAt=XMVectorAdd(wristAt,XMVector3Rotate(XMLoadFloat3(&rig.palmContact[s]),handW));
-                const XMVECTOR v=XMVectorSubtract(palmAt,root);
-                const float vx=XMVectorGetX(v),vz=XMVectorGetZ(v),r=std::sqrt(vx*vx+vz*vz);
-                const float want=-XMVectorGetX(root);   // the palm at x = 0
-                if(out*XMVectorGetX(palmAt)>0&&r>std::abs(want)+1e-4f)
-                {
-                    const float now=std::atan2(vx,vz);
-                    const float a=std::asin(std::clamp(want/r,-1.0f,1.0f));
-                    const float then=std::cos(now)>=0?a:XM_PI-a;
-                    float yaw=then-now;
-                    while(yaw>XM_PI)yaw-=XM_2PI;
-                    while(yaw<-XM_PI)yaw+=XM_2PI;
-                    yaw=std::clamp(yaw,-35.0f*Deg,35.0f*Deg);
-                    const XMVECTOR armNew=XMQuaternionMultiply(XMQuaternionMultiply(armW,XMQuaternionRotationRollPitchYaw(0,yaw,0)),XMQuaternionInverse(parent));
-                    SetRotation(g,rig.arm[s],armNew);
-                }
-            }
-            else
-            {
-                clearUpperArm=h.wholeArm;
-                // The elbow out to the side; or (style 3, a forehand) down and back by the body,
-                // so the forearm goes out from it to the hand.
-                const float in=h.wholeArm?h.elbowIn:0.0f;
-                // (A ball swung: the elbow's point back, so its inside faces the way the arm swings
-                // and stays by the hip, as bowlers are taught; out to the side it showed bent outward.)
-                // Only while the arm is near straight (swinging): bent, holding the ball before her
-                // chest, the elbows go down and out by her sides (pointed back, they went into her body).
-                XMVECTOR pole=XMVectorSet(out*(0.8f+0.2f*in),-1+0.35f*in,0.2f+0.1f*in,0);
-                if(h.swinging)
-                {
-                    const float straight=std::clamp((XMVectorGetX(XMVector3Length(XMVectorSubtract(target,shoulder)))/(rig.upperArm+rig.forearm)-0.80f)/0.15f,0.0f,1.0f);
-                    const float sw=straight*straight*(3-2*straight);
-                    pole=XMVectorLerp(XMVectorSet(out*0.7f,-1.0f,0.25f,0),XMVectorSet(-out*0.15f,-0.25f,1.0f,0),sw);
-                }
-                ReachArm(g,s,target,pole,0.6f,!h.swinging);   // (the forehand's elbow out to the side and a little up, no higher than the wrist: the forearm about level)
-                clearUpperArm=false;
-                if(const int o=1-s;h.wholeArm&&rig.arm[o]>=0&&!holds[o].on)
-                {
-                    // Her other hand: under a ball to be served (palm up), or held before her
-                    // with the elbow bent, going with her body as it turns.
-                    // (Swinging a ball: from one to the other over a third of a second, not at once:
-                    // the hand jumped off the ball as the swing began.)
-                    float mix=h.freeAt?1.0f:0.0f;
-                    if(h.swinging)
-                    {
-                        h.freeMix=std::clamp(h.freeMix+static_cast<float>(dt/0.35)*(h.freeAt?1.0f:-1.0f),0.0f,1.0f);
-                        mix=Smooth(h.freeMix);
-                    }
-                    else h.freeMix=mix;
-                    XMVECTOR to=XMVectorZero();
-                    if(mix>0)
-                    {
-                        to=XMVectorSubtract(XMVectorSubtract(XMLoadFloat3(&h.freePoint),XMVectorSet(rootOffset,0,0,0)),shift);
-                        to=XMVectorAdd(pivot,XMVector3Rotate(XMVectorSubtract(to,pivot),XMQuaternionConjugate(bend)));
-                    }
-                    if(mix<1)
-                    {
-                        const float A=rig.upperArm+rig.forearm;
-                        const XMVECTOR held=XMVectorAdd(XMLoadFloat3(&rig.shoulderPos[o]),XMVectorSet(out*(0.25f*rig.upperArm+h.freeLead.x*A),-0.80f*rig.upperArm+h.freeLead.y*A,-0.85f*rig.forearm-h.freeLead.z*A,0));
-                        to=mix>0?XMVectorLerp(held,to,mix):held;
-                    }
-                    ReachArm(g,o,to,XMVectorSet(-out*0.8f,-1,0.2f,0),0.6f,true);
-                    const XMVECTOR undo=XMQuaternionConjugate(bend);
-                    if(mix>0)
-                    {
-                        // The wrist straight (the hand goes on along the forearm) and the palm turned
-                        // up as far as the forearm's twist goes: no sharp bend at the wrist.
-                        auto turnOf=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&g[slot[bone]].rotation):XMQuaternionIdentity();};
-                        const XMVECTOR lower=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(
-                            turnOf(rig.elbow[o]),turnOf(rig.armTwist[o])),turnOf(rig.arm[o])),turnOf(rig.shoulder[o])),turnOf(rig.upperBody));
-                        XMVECTOR pointing=XMVector3Normalize(XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[o]),lower));
-                        const XMVECTOR upward=XMVector3Rotate(XMVectorSet(0,1,0,0),undo);
-                        XMVECTOR open=XMVectorSubtract(upward,XMVectorScale(pointing,XMVectorGetX(XMVector3Dot(upward,pointing))));
-                        open=XMVectorGetX(XMVector3LengthSq(open))>1e-4f?XMVector3Normalize(open):XMVectorSet(0,0,-1,0);
-                        XMVECTOR small=XMVectorZero();
-                        HandWithinReach(g,o,pointing,open,small);
-                        AimHand(g,o,pointing,open);
-                        if(mix<1)
-                        {
-                            // (Partway: the palm-up hand eased from the wrist held straight.)
-                            for(const int bone:{rig.wrist[o],rig.handTwist[o]})
-                                if(bone>=0&&slot[bone]>=0)SetRotation(g,bone,XMQuaternionSlerp(XMQuaternionIdentity(),XMLoadFloat4(&g[slot[bone]].rotation),mix));
-                        }
-                        const float b=1-mix;
-                        CurlFingers(g,o,{0.1f*mix+0.3f*b,0.12f*mix+0.35f*b,0.14f*mix+0.4f*b,0.16f*mix+0.45f*b});
-                    }
-                    else
-                    {
-                        for(const int bone:{rig.wrist[o],rig.handTwist[o]})
-                            if(bone>=0&&slot[bone]>=0)SetRotation(g,bone,XMQuaternionIdentity());
-                        CurlFingers(g,o,{0.3f,0.35f,0.4f,0.45f});
-                    }
-                }
-                if(h.wholeArm&&!h.gaitFeet)   // (walking with it held: the walk sets the feet)
-                    for(int f=0;f<2;++f)
-                        if(rig.legIK[f]>=0&&slot[rig.legIK[f]]>=0)
-                        {
-                            XMFLOAT3& at=KeyOf(g,rig.legIK[f]).position;
-                            XMStoreFloat3(&at,XMVectorAdd(XMLoadFloat3(&at),XMLoadFloat3(&h.feet[f])));
-                            // (Swinging a ball, the feet go from the rest pose alone: the idle motion's
-                            // stance set them half a hip's width further out each side.)
-                            if(h.swinging)at=h.feet[f];   // (all three: the walk's own foot keys, still easing out after it stops, were added in twice)
-                        }
-            }
-            // (As the bent body sees them, as the target is: so the fingers lie over the knob
-            // however far she leans, not tipped down into it.)
-            const XMVECTOR unbend=XMQuaternionConjugate(bend);
-            if(h.raised&&h.posed)CurlFingers(g,s,{0.4f,0.45f,0.5f,0.55f});   // the fingers closed round the cards
-            else if(h.raised)
-            {
-                // Holding something up before her chest (cards), the hands together as in a
-                // clap held still: the fingers up and a little forward, the palms toward each
-                // other and toward her (the wrists turned to her), loosely closed round it.
-                AimHand(g,s,XMVector3Normalize(XMVectorSet(-out*0.12f,1,-0.15f,0)),XMVector3Normalize(XMVectorSet(-out*0.6f,0,1,0)));
-                CurlFingers(g,s,{0.2f,0.25f,0.3f,0.35f});
-            }
-            else if(h.swinging)
-            {
-                // A bowling ball swung on a straight arm: the wrist straight (the hand goes on
-                // along the forearm) and the palm facing the way the arm swings forward, so the
-                // ball rides in front of the hand, the hand behind it pushing, back and forward
-                // alike (the palm toward the pins at the bottom of the swing, turning with the arm).
-                auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&g[slot[bone]].rotation):XMQuaternionIdentity();};
-                const XMVECTOR forearm=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(
-                    turn(rig.elbow[s]),turn(rig.armTwist[s])),turn(rig.arm[s])),turn(rig.shoulder[s])),turn(rig.upperBody));
-                const XMVECTOR fingers=XMVector3Normalize(XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[s]),forearm));
-                // Forward as the swing goes: square to the hand in the plane of forward and down.
-                const XMVECTOR ahead=XMVector3Normalize(XMVector3Rotate(XMVectorSet(0,0,-1,0),unbend));
-                XMVECTOR palm=XMVectorSubtract(ahead,XMVectorScale(fingers,XMVectorGetX(XMVector3Dot(ahead,fingers))));
-                if(XMVectorGetX(XMVector3LengthSq(palm))<0.04f)
-                {
-                    // (The arm pointing forward, as at the top of the follow-through: the palm up.)
-                    const XMVECTOR up=XMVector3Rotate(XMVectorSet(0,1,0,0),unbend);
-                    palm=XMVectorSubtract(up,XMVectorScale(fingers,XMVectorGetX(XMVector3Dot(up,fingers))));
-                }
-                palm=XMVector3Normalize(palm);
-                XMVECTOR aimed=fingers,little=XMVectorZero();
-                HandWithinReach(g,s,aimed,palm,little);
-                AimHand(g,s,aimed,palm);
-                const float c=h.fingers;   // (two fingers and the thumb in the ball's holes: straight going in)
-                CurlFingers(g,s,{0.03f+0.32f*c,0.03f+0.42f*c,0.05f+0.40f*c,0.05f+0.35f*c});
-            }
-            else if(h.wholeArm)
-            {
-                // A racket held as a hand is shaken: the wrist straight (the hand goes on along
-                // the forearm, wherever the arm has put that), and only the forearm turned
-                // (手捩) so that the thumb is up and the racket stands. The palm is turned
-                // toward the one she plays as far as that allows: with the forearm out to her
-                // side (a forehand) it faces forward, with the forearm in across her (a
-                // backhand) the back of the hand does, and with the forearm pointing forward
-                // the palm faces in, the racket edge on. No bend of the wrist is asked for.
-                auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&g[slot[bone]].rotation):XMQuaternionIdentity();};
-                const XMVECTOR forearm=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(
-                    turn(rig.elbow[s]),turn(rig.armTwist[s])),turn(rig.arm[s])),turn(rig.shoulder[s])),turn(rig.upperBody));
-                const XMVECTOR fingers=XMVector3Normalize(XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[s]),forearm));
-                const float in=h.elbowIn;
-                // The palm that has the thumb up, for a hand pointing that way: level, and square
-                // to the hand (the right hand's palm faces forward when it points out to her
-                // right, toward her when it points in across her).
-                auto thumbUp=[&](FXMVECTOR pointing){
-                    XMVECTOR level=XMVector3Cross(pointing,XMVectorSet(0,-out,0,0));
-                    if(XMVectorGetX(XMVector3LengthSq(level))<1e-4f)level=XMVectorSet(-out,0,0,0);   // (pointing straight up or down)
-                    return XMVector3Normalize(level);
-                };
-                const XMVECTOR palm=thumbUp(fingers);
-                XMVECTOR aimed=fingers,facing=palm,little=XMVectorZero();
-                // In a stroke the wrist is laid back a little (up to 40 degrees, none between
-                // balls) to bring the racket's face square to the one she plays, where the
-                // forearm's turn alone leaves it aside.
-                if(const float most=40.0f*Deg*std::abs(2*in-1);most>0.01f)
-                {
-                    // (Only round the upright: the hand's heading is turned toward the side, so
-                    // the palm can face her; how far the hand points up or down stays the
-                    // forearm's, or the racket would be laid over.)
-                    const XMVECTOR square=XMVector3Normalize(XMVector3Rotate(XMVectorSet(0,0,1-2*in,0),unbend));
-                    const float rise=XMVectorGetY(fingers);
-                    const XMVECTOR flat=XMVectorSetY(fingers,0);
-                    const float run=XMVectorGetX(XMVector3Length(flat));
-                    XMVECTOR aside=XMVectorSetY(XMVectorSubtract(flat,XMVectorScale(square,XMVectorGetX(XMVector3Dot(flat,square)))),0);
-                    // (A forearm pointing straight at her: out to the racket's side on the forehand, in across her on the backhand.)
-                    if(XMVectorGetX(XMVector3LengthSq(aside))<0.02f*run*run)aside=XMVectorSet(out*(2*in-1),0,0,0);
-                    if(run>0.05f)
-                    {
-                        const XMVECTOR heading=XMVectorScale(flat,1/run);
-                        aside=XMVector3Normalize(aside);
-                        const float angle=std::acos(std::clamp(XMVectorGetX(XMVector3Dot(heading,aside)),-1.0f,1.0f));
-                        const XMVECTOR turned=angle>most?XMVector3Normalize(XMVectorLerp(heading,aside,most/angle)):aside;
-                        aimed=XMVector3Normalize(XMVectorSetY(XMVectorScale(turned,run),rise));
-                        facing=thumbUp(aimed);
-                    }
-                }
-                HandWithinReach(g,s,aimed,facing,little);   // (no further than the wrist and the forearm's twist go)
-                AimHand(g,s,aimed,facing);
-                CurlFingers(g,s,{0.55f,0.6f,0.65f,0.7f});   // closed round the handle
-            }
-            else
-            {
-                AimHand(g,s,XMVector3Rotate(XMVectorSet(-out*0.1f,-0.1f,-1,0),unbend),XMVector3Rotate(XMVectorSet(0,-1,0,0),unbend));
-                CurlFingers(g,s,{0.12f,0.15f,0.18f,0.2f});   // lightly over the low knob, the fingertips clear of the table
-            }
-            // Eased toward the pose just made (0.07 s): the small shakes of the target (the
-            // mallet's moves, the stops in front of the table) are not seen in the hand.
-            if(h.smooth.size()!=g.size()||h.weight<=static_cast<float>(dt/0.4)+1e-4f)h.smooth=g;
-            else
-            {
-                const float follow=static_cast<float>(1.0-std::exp(-dt/0.07));
-                for(size_t i=0;i<g.size();++i)
-                {
-                    XMStoreFloat4(&h.smooth[i].rotation,XMQuaternionSlerp(XMLoadFloat4(&h.smooth[i].rotation),XMLoadFloat4(&g[i].rotation),follow));
-                    XMStoreFloat3(&h.smooth[i].position,XMVectorLerp(XMLoadFloat3(&h.smooth[i].position),XMLoadFloat3(&g[i].position),follow));
-                }
-                g=h.smooth;
-            }
-            // Style 3 (a whole body playing a stroke): eased a second time, so each bone's turn
-            // and move gathers speed and loses it gradually rather than setting off at once.
-            if(h.wholeArm)
-            {
-                if(h.smoother.size()!=g.size()||h.weight<=static_cast<float>(dt/0.4)+1e-4f)h.smoother=g;
-                else
-                {
-                    const float follow=static_cast<float>(1.0-std::exp(-dt/0.035));
-                    for(size_t i=0;i<g.size();++i)
-                    {
-                        XMStoreFloat4(&h.smoother[i].rotation,XMQuaternionSlerp(XMLoadFloat4(&h.smoother[i].rotation),XMLoadFloat4(&g[i].rotation),follow));
-                        XMStoreFloat3(&h.smoother[i].position,XMVectorLerp(XMLoadFloat3(&h.smoother[i].position),XMLoadFloat3(&g[i].position),follow));
-                    }
-                    g=h.smoother;
-                }
-            }
-            for(size_t i=0;i<keys.size();++i)
-            {
-                XMStoreFloat4(&keys[i].rotation,XMQuaternionSlerp(XMLoadFloat4(&keys[i].rotation),XMLoadFloat4(&g[i].rotation),weight));
-                XMStoreFloat3(&keys[i].position,XMVectorLerp(XMLoadFloat3(&keys[i].position),XMLoadFloat3(&g[i].position),weight));
-            }
-        }
-    }
-
-    void GeneratedMotion::Swing(bool on,float stage,float power,bool putter)
-    {
-        swingOn=on;
-        if(on)
-        {
-            const float s=std::clamp(stage,0.0f,3.0f);
-            // A swing started over (back to an earlier stage, or the other club kind) chooses its
-            // hold afresh, not from where the last one (or a measurement) left the hands.
-            if(s<swingStage-0.25f||putter!=swingPutter)gripChosen=false;
-            swingStage=s;swingPower=std::clamp(power,0.05f,1.0f);swingPutter=putter;
-        }
-    }
-
-    namespace
-    {
-        // A value through keys (stage, value) in order, Catmull-Rom between them: the speed
-        // goes on through a key (the club does not stop at the ball), level at the ends.
-        template<size_t N> float Through(const float (&k)[N][2],float s)
-        {
-            if(s<=k[0][0])return k[0][1];
-            if(s>=k[N-1][0])return k[N-1][1];
-            size_t i=0;
-            while(i+2<N&&s>k[i+1][0])++i;
-            const float s0=k[i][0],s1=k[i+1][0],v0=k[i][1],v1=k[i+1][1];
-            const float u=(s-s0)/(s1-s0);
-            auto slope=[&](size_t j){
-                if(j==0||j==N-1)return 0.0f;
-                return (k[j+1][1]-k[j-1][1])/(k[j+1][0]-k[j-1][0]);
-            };
-            const float m0=slope(i)*(s1-s0),m1=slope(i+1)*(s1-s0);
-            const float u2=u*u,u3=u2*u;
-            return (2*u3-3*u2+1)*v0+(u3-2*u2+u)*m0+(-2*u3+3*u2)*v1+(u3-u2)*m1;
-        }
-        // v turned about unit axis k by angle a (k = d x e takes d toward e).
-        XMVECTOR Turned(FXMVECTOR v,FXMVECTOR k,float a)
-        {
-            const float c=std::cos(a),s=std::sin(a);
-            return XMVectorAdd(XMVectorAdd(XMVectorScale(v,c),XMVectorScale(XMVector3Cross(k,v),s)),XMVectorScale(k,XMVectorGetX(XMVector3Dot(k,v))*(1-c)));
-        }
-    }
-
-    // The swing's shape by stage. Degrees (+: turned back, away from the target). Stage 0 the
-    // address, 0.5 the arms level going back (the club upright), 1 the top (the club level
-    // behind the head, pointing at the target), 1.5 coming down (the hands at the hip, the club's
-    // lag held), 2 the strike, 2.5 the arms level through, 3 the finish (the club behind the
-    // neck). The backswing and the finish shorten with the power (b, f); the strike is the same.
-    // The share of the putt's pendulum taken by the shoulders' rock (the rest by the arms).
-    static constexpr float PuttRock=0.5f,PuttRockSign=-1;
-    GeneratedMotion::SwingShape GeneratedMotion::Shape(float s,float p,bool putter) const
-    {
-        SwingShape out;
-        const float L=rig.legLength;
-        const float b=p,f=0.25f+0.75f*p;
-        const float chestKeys[][2]={{0,0},{0.5f,48*b},{1,88*b},{1.5f,38*b},{2,-14},{2.5f,-60*f},{3,-90*f}};
-        const float hipKeys[][2]={{0,0},{0.5f,20*b},{1,42*b},{1.5f,8*b},{2,-34},{2.5f,-58*f},{3,-78*f}};
-        const float armKeys[][2]={{0,0},{0.5f,46*b},{1,88*b},{1.5f,14*b},{2,2},{2.5f,-60*f},{3,-86*f}};
-        // The wrists' cock: at most a right angle between the lead arm and the shaft (a wrist goes no
-        // further); the club comes level behind the head by turning out of the plane (set).
-        const float cockKeys[][2]={{0,0},{0.25f,20*b},{0.5f,72*b},{1,70*b},{1.5f,35*b},{1.8f,20*b},{2,8},{2.5f,-70*f},{3,-85*f}};
-        // The club tipped back off the arms' plane (behind the head at the top and the finish).
-        const float setKeys[][2]={{0,0},{0.5f,10*b},{1,60*b},{1.5f,10*b},{2,0},{2.5f,20*f},{3,70*f}};
-        const float leanKeys[][2]={{0,28},{2.05f,28},{2.5f,20},{3,28-18*f}};
-        const float shiftKeys[][2]={{0,0},{1,-0.02f*b},{1.5f,0.03f},{2,0.05f},{3,0.05f+0.04f*f}};   // toward the target, leg lengths
-        const float heelKeys[][2]={{0,0},{2.02f,0},{2.5f,f},{3,f}};
-        const float neckKeys[][2]={{0,0.65f},{2.05f,0.65f},{2.6f,0.65f*(1-f)},{3,0.65f*(1-f)}};   // the head kept on the ball
-        float chest=Through(chestKeys,s)*Deg,arm=Through(armKeys,s)*Deg,cock=Through(cockKeys,s)*Deg,set=Through(setKeys,s)*Deg;
-        out.hips=Through(hipKeys,s)*Deg;out.lean=Through(leanKeys,s)*Deg;out.shift=Through(shiftKeys,s)*L;
-        out.heel=Smooth(Through(heelKeys,s));out.neck=Through(neckKeys,s);
-        if(putter)
-        {
-            // The putter: the arms and club one pendulum from the shoulders, back and through as
-            // far (up to 45 degrees each way, less the softer the stroke), the body still, the
-            // head down throughout.
-            const float a=45*p;
-            const float strokeKeys[][2]={{0,0},{1,a},{2,0},{3,-a}};
-            // The shoulders rock with it (the upper body rolled about its own front-to-back
-            // line), so the arms and wrists change less: with the shoulders still, the hands
-            // turned over as it passed the ball and the club shook after it.
-            const float stroke=Through(strokeKeys,s)*Deg;
-            arm=stroke*(1-PuttRock);
-            out.rock=stroke*PuttRock;
-            chest=arm*0.08f;out.hips=0;cock=0;set=0;out.lean=28*Deg;out.shift=0;out.heel=0;out.neck=0.65f;
-        }
-        out.chest=chest;
-        constexpr float AddressLean=28*Deg,Lie=52*Deg;
-        // The spine tilts a little away from the target while the club is low (the right hand is
-        // lower on the shaft, so the right shoulder sits lower), then stands up to the finish.
-        const float tiltKeys[][2]={{0,8},{0.6f,4},{1,3},{1.6f,6},{2,9},{2.5f,5},{3,0}};
-        const float tilt=(putter?6:Through(tiltKeys,s))*Deg+out.rock*PuttRockSign;
-        XMStoreFloat4(&out.upper,Then(Then(XMQuaternionRotationRollPitchYaw(0,0,tilt),XMQuaternionRotationRollPitchYaw(0,chest,0)),XMQuaternionRotationRollPitchYaw(-out.lean,0,0)));
-        // The arms, in the chest's own frame: hanging to the hands under the shoulders at the
-        // address (straight down as the body bends), round a plane toward her right (back) and
-        // up, or toward the target; the plane leans out in front of the chest, so the arm across
-        // it at the top stays clear of the body.
-        const XMVECTOR sh0=XMLoadFloat3(&rig.shoulderPos[0]),sh1=XMLoadFloat3(&rig.shoulderPos[1]);
-        const XMVECTOR mid=XMVectorScale(XMVectorAdd(sh0,sh1),0.5f);
-        const float half=0.5f*XMVectorGetX(XMVector3Length(XMVectorSubtract(sh0,sh1)));
-        const XMVECTOR d0=XMVector3Normalize(XMVectorSet(0,-std::cos(AddressLean),-std::sin(AddressLean)-0.10f,0));
-        // (The putter swings in one upright plane along the line, back and through alike: two
-        // planes made the hands turn over as it passed the ball, and the club shook after it.)
-        XMVECTOR e=putter?XMVectorSet(-1,0,0,0):XMVectorSet(-1,0.25f,-0.32f,0),ef=putter?XMVectorSet(1,0,0,0):XMVectorSet(1,0.25f,-0.32f,0);
-        e=XMVector3Normalize(XMVectorSubtract(e,XMVectorScale(d0,XMVectorGetX(XMVector3Dot(e,d0)))));
-        ef=XMVector3Normalize(XMVectorSubtract(ef,XMVectorScale(d0,XMVectorGetX(XMVector3Dot(ef,d0)))));
-        // Going back the arms turn toward e, going through toward ef: each plane leans out in
-        // front of her, so neither side's arms cross into the chest.
-        const XMVECTOR axis=XMVector3Normalize(XMVector3Cross(d0,e)),axisThrough=XMVector3Normalize(XMVector3Cross(d0,ef));
-        auto round=[&](FXMVECTOR v,float angle){return angle>=0?Turned(v,axis,angle):Turned(v,axisThrough,-angle);};
-        // The arms straight at the address and the strike (the wrist at the arm's full length, the
-        // grip a hand beyond it), a little bent between.
-        const float reachKeys[][2]={{0,1.0f},{0.5f,0.96f},{1,0.92f},{1.6f,0.96f},{2,1.0f},{2.5f,0.95f},{3,0.88f}};
-        const float reach=(putter?0.97f:Through(reachKeys,s))*(rig.upperArm+rig.forearm)+0.8f*rig.gripLocal[0].x;
-        const float hang=std::sqrt(std::max(reach*reach-half*half,0.25f*reach*reach));
-        const XMVECTOR hands=XMVectorAdd(mid,XMVectorScale(round(d0,arm),hang));
-        // The club at the address: down and forward at its lie, as the chest sees it; then round
-        // the same plane as the arms, and on by the wrists' cock.
-        const XMVECTOR addressTurn=XMQuaternionRotationRollPitchYaw(-AddressLean,0,0);
-        const XMVECTOR club0=XMVector3Rotate(XMVectorSet(0,-std::sin(Lie),-std::cos(Lie),0),XMQuaternionConjugate(addressTurn));
-        XMVECTOR club=XMVector3Normalize(round(club0,arm+cock));
-        XMVECTOR across=XMVector3Normalize(round(e,arm+cock));
-        {
-            // Tipped toward the chest's back (+Z) by set, the grip turned with it.
-            const XMVECTOR back=XMVectorSet(0,0,1,0);
-            const XMVECTOR k=XMVector3Cross(club,back);
-            if(XMVectorGetX(XMVector3LengthSq(k))>1e-6f&&set!=0)
-            {
-                const XMVECTOR kn=XMVector3Normalize(k);
-                const float most=std::acos(std::clamp(XMVectorGetX(XMVector3Dot(club,back)),-1.0f,1.0f));
-                const float t=std::min(set,most);
-                club=XMVector3Normalize(Turned(club,kn,t));
-                across=XMVector3Normalize(Turned(across,kn,t));
-            }
-        }
-        XMStoreFloat3(&out.club,club);
-        XMStoreFloat3(&out.across,across);
-        // The left hand at the arms' place, the right one a hand's width down the shaft.
-        XMStoreFloat3(&out.grip[0],hands);
-        XMStoreFloat3(&out.grip[1],XMVectorAdd(hands,XMVectorScale(club,1.1f*std::max(rig.handWidth,0.05f*L))));
-        return out;
-    }
-
-    bool GeneratedMotion::ClubInHand(int side,XMFLOAT3& grip,float& chirality) const
-    {
-        if(side<0||side>1||rig.wrist[side]<0)return false;
-        grip=rig.gripLocal[side];
-        chirality=rig.handChirality[side];
-        return true;
-    }
-
-    XMFLOAT3 GeneratedMotion::SwingHead(float stage,float power,bool putter,float clubLength) const
-    {
-        // As ApplySwing poses it: the left grip and the club in the chest's frame, turned with
-        // 上半身 about the hips, moved with センター and グルーブ.
-        const SwingShape sh=Shape(stage,power,putter);
-        const float L=rig.legLength;
-        const XMVECTOR pivot=XMLoadFloat3(&rig.lowerBodyRest);
-        const XMVECTOR head=XMVectorAdd(XMLoadFloat3(&sh.grip[0]),XMVectorScale(XMLoadFloat3(&sh.club),clubLength));
-        const XMVECTOR at=XMVectorAdd(XMVectorAdd(pivot,XMVector3Rotate(XMVectorSubtract(head,pivot),XMLoadFloat4(&sh.upper))),XMVectorSet(sh.shift,-0.045f*L,0.07f*L,0));
-        XMFLOAT3 r;XMStoreFloat3(&r,at);
-        return r;
-    }
-
-    // The swing as a golfer's goes, by stage (Swing): the chest turns about the bent spine some
-    // 90 degrees back and the hips half that, the arms go up across the chest and the wrists cock
-    // the club to level; coming down the hips lead, the club's lag held until late; through the
-    // ball the chest and hips turn to face the target, the arms and club wrap round, the back heel
-    // comes up. The arms swing in a plane of the chest's own (they go round with it), the head
-    // stays down over the ball until after the strike. Feet set apart a little wider than the
-    // hips, knees flexed, the hips back.
-    void GeneratedMotion::ApplySwing(std::vector<Key>& keys,double dt)
-    {
-        swingWeight=std::clamp(swingWeight+static_cast<float>(dt/0.5)*(swingOn?1.0f:-1.0f),0.0f,1.0f);
-        if(swingWeight<=0||overrides.empty()||rig.arm[0]<0||rig.arm[1]<0||rig.upperBody<0)return;
-        const float L=rig.legLength;
-        std::vector<Key> g=keys;
-        const SwingShape sh=Shape(swingStage,swingPower,swingPutter);
-        constexpr float HipLean=8*Deg;
-        // The body: lowered a little and the hips back, moving toward the target as it swings.
-        if(rig.center>=0)KeyOf(g,rig.center).position={sh.shift,0,0.07f*L};
-        if(rig.groove>=0)KeyOf(g,rig.groove).position={0,-0.045f*L,0};
-        const XMVECTOR upper=XMLoadFloat4(&sh.upper);
-        SetRotation(g,rig.upperBody,upper);
-        const XMVECTOR lower=Then(XMQuaternionRotationRollPitchYaw(0,sh.hips,0),XMQuaternionRotationRollPitchYaw(-HipLean,0,0));
-        if(rig.lowerBody>=0)SetRotation(g,rig.lowerBody,lower);
-        if(rig.neck>=0)SetRotation(g,rig.neck,XMQuaternionRotationRollPitchYaw(10*Deg*sh.neck,-sh.chest*sh.neck,0));
-        for(const int bone:rig.neutral)if(bone>=0&&slot[bone]>=0&&bone!=rig.neck)SetRotation(g,bone,XMQuaternionIdentity());
-        // The feet: apart, planted; the back (right) heel up toward the finish.
-        const float spread=std::max(std::abs(rig.hipRest[0].x-rig.hipRest[1].x)*0.95f,0.16f*L);
-        for(int side=0;side<2;++side)
-        {
-            if(rig.legIK[side]<0)continue;
-            const float out=side==0?1.0f:-1.0f;
-            const XMFLOAT3& rest=rig.ankleRest[side];
-            const float up=side==1?sh.heel:0.0f;
-            const XMVECTOR at=XMVectorSet(out*spread,rest.y+up*0.07f*L,rest.z+up*0.04f*L,0);
-            auto& k=KeyOf(g,rig.legIK[side]);
-            XMStoreFloat3(&k.position,XMVectorSubtract(at,XMLoadFloat3(&rest)));
-            XMStoreFloat4(&k.rotation,Then(XMQuaternionRotationRollPitchYaw(-45*Deg*up,0,0),XMQuaternionRotationRollPitchYaw(0,(side==1?sh.hips*0.6f*up:0.0f)+out*-8*Deg,0)));
-            SolveLeg(g,side,at,XMVector3Normalize(XMVectorSet(-out*0.15f+(side==1?0.6f*up:0.0f),0,-1,0)));
-        }
-        // The hands on the club: each fist round the shaft (the left one on top, the right a
-        // hand's width further down), the shaft across the palm from the heel of the hand out
-        // past the index finger;
-        // the palms face each other. Each wrist is sent where that puts its fist on the shaft.
-        XMVECTOR club=XMLoadFloat3(&sh.club);
-        const XMVECTOR across=XMLoadFloat3(&sh.across);
-        XMVECTOR gripAt[2]={XMLoadFloat3(&sh.grip[0]),XMLoadFloat3(&sh.grip[1])};
-        // The club's way is the swing's; how each hand sits on it is not quite: each hand may
-        // roll a little round the grip and its elbow swing round the line from shoulder to wrist.
-        // Of those, the one is taken that bends the wrist least, keeps the forearm's twist in
-        // reach, keeps the arm out of the body, and is near last frame's.
-        if(swingWeight<=0.01f)gripChosen=false;
-        const float L2=rig.legLength;
-        for(int side=0;side<2;++side)
-        {
-            const float out=side==0?1.0f:-1.0f;
-            XMVECTOR palm0=side==0?across:XMVectorNegate(across);   // (club: the left hand's, for the right)
-            palm0=XMVector3Normalize(XMVectorSubtract(palm0,XMVectorScale(club,XMVectorGetX(XMVector3Dot(palm0,club)))));
-            struct Way {XMVECTOR wrist,fingers,palm,pole;float roll,swivel,cost,bend,twist,inBody,flex,sideways,inward;};
-            auto handFor=[&](float roll,Way& w){
-                // The shaft leaves the fist past the index finger toward the head, its butt at
-                // the heel of the hand: club = cos a (toward the index finger) + sin a (fingers).
-                const XMVECTOR palm=Turned(palm0,club,roll);
-                const XMVECTOR u=XMVectorScale(XMVector3Cross(club,palm),rig.handChirality[side]);
-                const float ca=std::cos(ShaftTilt),sa=std::sin(ShaftTilt);
-                const XMVECTOR little=XMVectorNegate(XMVectorAdd(XMVectorScale(club,ca),XMVectorScale(u,sa)));
-                const XMVECTOR fingers=XMVectorSubtract(XMVectorScale(club,sa),XMVectorScale(u,ca));
-                const XMFLOAT3& gl=rig.gripLocal[side];
-                const XMVECTOR inHand=XMVectorAdd(XMVectorAdd(XMVectorScale(fingers,gl.x),XMVectorScale(little,gl.y)),XMVectorScale(palm,gl.z));
-                w.wrist=XMVectorSubtract(gripAt[side],inHand);
-                w.fingers=fingers;w.palm=palm;w.roll=roll;
-            };
-            const XMVECTOR basePole=XMVectorSet(out*0.5f,-1,0.35f,0);
-            Way best{};best.cost=1e9f;
-            // The first frame of a swing looks all round; after it, only near last frame's choice
-            // (a free search jumped between near-equal choices: the putt shook).
-            const bool near=gripChosen;
-            // The putter's hands keep the address's hold all through the stroke (one piece with
-            // the club, as a putt is): searching on, they turned over past the ball.
-            const bool held=near&&swingPutter;
-            const int rolls=near?9:24,swivels=near?9:24;
-            for(int r=held?4:0;r<(held?5:rolls);++r)
-            {
-                Way w{};
-                handFor(near?gripRoll[side]+(r-4)*7.5f*Deg:(r-12)*15*Deg,w);
-                const XMVECTOR dir=XMVector3Normalize(XMVectorSubtract(w.wrist,XMLoadFloat3(&rig.shoulderPos[side])));
-                XMVECTOR e1=XMVectorSubtract(basePole,XMVectorScale(dir,XMVectorGetX(XMVector3Dot(basePole,dir))));
-                if(XMVectorGetX(XMVector3LengthSq(e1))<1e-6f)e1=XMVectorSet(0,-1,0,0);
-                e1=XMVector3Normalize(e1);
-                const XMVECTOR e2=XMVector3Cross(dir,e1);
-                for(int k=held?4:0;k<(held?5:swivels);++k)
-                {
-                    const float swivel=near?elbowSwivel[side]+(k-4)*7.5f*Deg:(k-12)*(XM_PI/12);
-                    w.pole=XMVectorAdd(XMVectorScale(e1,std::cos(swivel)),XMVectorScale(e2,std::sin(swivel)));
-                    w.swivel=swivel;
-                    std::vector<Key> trial=g;
-                    ReachArm(trial,side,w.wrist,w.pole,0.7f,false);
-                    WristStrain(trial,side,XMVector3Rotate(w.fingers,upper),XMVector3Rotate(w.palm,upper),w.bend,w.twist,w.flex,w.sideways);
-                    // The arm against the body: the elbow and along both of its bones.
-                    const XMVECTOR elbow=ElbowAt(trial,side),shoulder=XMLoadFloat3(&rig.shoulderPos[side]);
-                    float in=0;
-                    // (Only above the waist: below it the chest's frame, bent over, is not the hips'.)
-                    const float waist=rig.lowerBodyRest.y;
-                    auto into=[&](FXMVECTOR q){return XMVectorGetY(q)>waist?IntoBody(q,0.03f*L2):0.0f;};
-                    // (The upper arm lies against the chest's side as it hangs: the elbow and the
-                    // forearm are what must stay out.)
-                    for(float f2=0.0f;f2<=1.0f;f2+=0.2f)in=std::max(in,into(XMVectorLerp(elbow,w.wrist,f2)));
-                    w.inBody=in/L2;
-                    // An elbow hangs toward its own hip: it never comes in across the chest past
-                    // its own shoulder (a little way for the arm across the chest at the top).
-                    const float inward=std::max(0.0f,(XMVectorGetX(shoulder)-XMVectorGetX(elbow))*out-0.04f*L2)/L2;
-                    w.inward=inward;
-                    // A wrist flexes or extends some 60-70 degrees, goes sideways only 20-30; a
-                    // forearm turns some 80 either way.
-                    const float overTwist=std::max(0.0f,w.twist-80*Deg),overFlex=std::max(0.0f,std::abs(w.flex)-60*Deg),overSide=std::max(0.0f,std::abs(w.sideways)-28*Deg);
-                    float cost=0.5f*w.flex*w.flex+2*w.sideways*w.sideways+0.3f*w.twist*w.twist+8*overFlex*overFlex+12*overSide*overSide+8*overTwist*overTwist+100*w.inBody*w.inBody+4*w.inBody+300*w.inward*w.inward+10*w.inward;
-                    // The lead (left) arm stays straight, more so the nearer the strike; the right
-                    // a little; neither at the finish.
-                    {
-                        const float bent=rig.elbow[side]>=0&&slot[rig.elbow[side]]>=0?2*std::acos(std::clamp(std::abs(XMVectorGetW(XMLoadFloat4(&trial[slot[rig.elbow[side]]].rotation))),0.0f,1.0f)):0.0f;
-                        // (Eased in and out: a weight that changed in a step made the arm jump
-                        // to another way of holding the club. The putter's arms stay straight
-                        // throughout, the triangle of a putt.)
-                        const float near=std::clamp(1-std::abs(swingStage-2)/0.6f,0.0f,1.0f),address=1-Smooth(std::clamp(swingStage/0.4f,0.0f,1.0f));
-                        const float most=swingPutter?1.0f:std::max(near,address),late=swingPutter?1.0f:1-0.8f*Smooth(std::clamp((swingStage-2.3f)/0.4f,0.0f,1.0f));
-                        const float want=(side==0?0.6f+1.4f*most:0.15f+0.6f*most)*late;
-                        cost+=want*bent*bent;
-                    }
-                    if(gripChosen)
-                    {
-                        float dr=std::abs(w.roll-gripRoll[side]);dr=std::min(dr,XM_2PI-dr);
-                        float ds=std::abs(w.swivel-elbowSwivel[side]);ds=std::min(ds,XM_2PI-ds);
-                        cost+=0.3f*dr*dr+0.15f*ds*ds;
-                    }
-                    else cost+=0.02f*w.swivel*w.swivel+0.02f*w.roll*w.roll;
-                    if(cost<best.cost)best=w,best.cost=cost;
-                }
-            }
-            if(side==0)
-            {
-                std::vector<Key> trial=g;
-                ReachArm(trial,side,best.wrist,best.pole,0.7f,false);
-                const XMVECTOR el=ElbowAt(trial,side);
-                const XMVECTOR F=XMVector3Normalize(XMVectorSubtract(best.wrist,el));
-                auto turn=[&](int bone){return bone>=0&&slot[bone]>=0?XMLoadFloat4(&trial[slot[bone]].rotation):XMQuaternionIdentity();};
-                const XMVECTOR forearm=XMQuaternionMultiply(XMQuaternionMultiply(XMQuaternionMultiply(turn(rig.elbow[side]),turn(rig.arm[side])),turn(rig.shoulder[side])),XMQuaternionIdentity());
-                const XMVECTOR nf=XMVector3Rotate(XMLoadFloat3(&rig.handRestDir[side]),forearm),np=XMVector3Rotate(XMLoadFloat3(&rig.palmRestNormal[side]),forearm);
-                wchar_t t[400];
-                swprintf_s(t,L"F %.2f %.2f %.2f | fingers %.2f %.2f %.2f palm %.2f %.2f %.2f | natural fingers %.2f %.2f %.2f palm %.2f %.2f %.2f | club %.2f %.2f %.2f roll %.0f swivel %.0f chi %.0f",
-                    XMVectorGetX(F),XMVectorGetY(F),XMVectorGetZ(F),XMVectorGetX(best.fingers),XMVectorGetY(best.fingers),XMVectorGetZ(best.fingers),XMVectorGetX(best.palm),XMVectorGetY(best.palm),XMVectorGetZ(best.palm),
-                    XMVectorGetX(nf),XMVectorGetY(nf),XMVectorGetZ(nf),XMVectorGetX(np),XMVectorGetY(np),XMVectorGetZ(np),XMVectorGetX(club),XMVectorGetY(club),XMVectorGetZ(club),best.roll/Deg,best.swivel/Deg,rig.handChirality[side]);
-                swingDebug=t;
-            }
-            gripRoll[side]=best.roll;elbowSwivel[side]=best.swivel;
-            wristBend[side]=best.bend/Deg;wristTwist[side]=best.twist/Deg;armInBody[side]=best.inBody;wristFlex[side]=best.flex/Deg;wristSide[side]=best.sideways/Deg;
-            ReachArm(g,side,best.wrist,best.pole,0.7f,false);
-            if(side==0)
-            {
-                // The left hand holds the club: turned no further than a wrist goes, and the club
-                // goes as that hand has it; the right hand then takes the shaft where it is.
-                const XMVECTOR inv=XMQuaternionInverse(upper);
-                XMVECTOR f=XMVector3Rotate(best.fingers,upper),p=XMVector3Rotate(best.palm,upper),l;
-                HandWithinReach(g,side,f,p,l);
-                f=XMVector3Rotate(f,inv);p=XMVector3Rotate(p,inv);l=XMVector3Rotate(l,inv);
-                best.fingers=f;best.palm=p;
-                club=XMVector3Normalize(XMVectorAdd(XMVectorScale(l,-std::cos(ShaftTilt)),XMVectorScale(f,std::sin(ShaftTilt))));
-                const XMFLOAT3& gl=rig.gripLocal[side];
-                const XMVECTOR grip=XMVectorAdd(best.wrist,XMVectorAdd(XMVectorAdd(XMVectorScale(f,gl.x),XMVectorScale(l,gl.y)),XMVectorScale(p,gl.z)));
-                const XMVECTOR shift=XMVectorSubtract(gripAt[1],gripAt[0]);
-                gripAt[0]=grip;
-                gripAt[1]=XMVectorAdd(grip,XMVectorScale(club,XMVectorGetX(XMVector3Length(shift))));
-                WristStrain(g,side,XMVector3Rotate(f,upper),XMVector3Rotate(p,upper),best.bend,best.twist,best.flex,best.sideways);
-                wristBend[side]=best.bend/Deg;wristTwist[side]=best.twist/Deg;wristFlex[side]=best.flex/Deg;wristSide[side]=best.sideways/Deg;
-            }
-            AimHand(g,side,XMVector3Rotate(best.fingers,upper),XMVector3Rotate(best.palm,upper));
-            CurlFingers(g,side,{0.78f,0.82f,0.86f,0.9f});
-            if(rig.elbow[side]>=0&&slot[rig.elbow[side]]>=0)
-                elbowBent[side]=2*std::acos(std::clamp(std::abs(XMVectorGetW(XMLoadFloat4(&g[slot[rig.elbow[side]]].rotation))),0.0f,1.0f))/Deg;
-        }
-        XMStoreFloat3(&swingClub,XMVector3Rotate(club,upper));
-        gripChosen=true;
-        const float weight=Smooth(swingWeight);
-        for(size_t i=0;i<keys.size();++i)
-        {
-            XMStoreFloat4(&keys[i].rotation,XMQuaternionSlerp(XMLoadFloat4(&keys[i].rotation),XMLoadFloat4(&g[i].rotation),weight));
-            XMStoreFloat3(&keys[i].position,XMVectorLerp(XMLoadFloat3(&keys[i].position),XMLoadFloat3(&g[i].position),weight));
         }
     }
 
@@ -2579,8 +1541,7 @@ namespace MikuMikuDesktopPerch
         activityTime+=dt;
         const bool profile=activity==Activity::Walk||activity==Activity::Run||((activity==Activity::Jump||activity==Activity::Sit)&&direction!=0);
         // Sitting turns only half as far as walking: enough for the knees to point aside.
-        const bool facing=facingWalk&&(activity==Activity::Walk||activity==Activity::Run);
-        const float targetYaw=profile&&!facing?-direction*WalkYaw*(activity==Activity::Sit?0.5f:1.0f):0.0f;
+        const float targetYaw=profile?-direction*WalkYaw*(activity==Activity::Sit?0.5f:1.0f):0.0f;
         yaw+=(targetYaw-yaw)*follow;
         groundSpeed=0;
         // Relaxed hands: the fingers curl a little, more toward the little finger. Gestures and
@@ -2618,12 +1579,7 @@ namespace MikuMikuDesktopPerch
             // Step only once the body has mostly turned; the stride eases in and out.
             const float turned=1.0f-std::min(1.0f,std::abs(targetYaw-yaw)/(40.0f*Deg));
             walkAmount=Approach(walkAmount,turned,static_cast<float>(dt/g.easeSeconds));
-            // Facing walk (the dungeon): quicker steps when asked, longer strides not (they would
-            // look like a lunge); the stride's length stays, so the ground speed follows.
-            // A run timed to a ground speed asked for (the ruins): the stride stays, the steps
-            // quicken, though not past three a second for each foot.
-            const double cycle=facing&&activity==Activity::Run&&facingRunSpeed>0?std::max(0.36,static_cast<double>(g.stride*L/(g.stance*facingRunSpeed))):
-                               g.cycle/(facing&&activity==Activity::Walk?facingPace:1.0f);
+            const double cycle=g.cycle;
             walkPhase+=dt/cycle;
             const float a=walkAmount,p=Frac(walkPhase),c=std::cos(XM_2PI*p);
             const float stride=g.stride*L*a,lift=g.lift*L*a;
@@ -3037,9 +1993,6 @@ namespace MikuMikuDesktopPerch
             // forward as far as the model stands with it behind), the hands resting forward on
             // the lap, the elbows bent.
             const float lean=std::clamp((2.3f*Deg-rig.headLean)*1.25f,-5.0f*Deg,8.0f*Deg);
-            // Moving in with the chair she bends down to its sides, and goes back to the thighs.
-            chairGripAmount=Approach(chairGripAmount,chairGrip?1.0f:0.0f,static_cast<float>(dt/0.4));
-            const float grip=Smooth(chairGripAmount);
             // The palms down just above the line from the hip joint to the knee, fingers toward
             // the knee, as far along as the arm goes. Long legs and short arms may not get there
             // sitting straight: she does not lean for it, the hand stops short over the thigh
@@ -3058,11 +2011,10 @@ namespace MikuMikuDesktopPerch
                 return XMVectorAdd(tilt,XMVector3Rotate(XMVectorSubtract(XMVectorSubtract(on,PalmOffset(side,fingers,palm)),tilt),XMQuaternionConjugate(chest)));
             };
             auto chestAt=[&](float forward){return Then(XMQuaternionRotationRollPitchYaw(-forward,0,0),XMQuaternionRotationRollPitchYaw(0,yaw*0.5f,0));};
-            const XMVECTOR chest=chestAt(lean+18.0f*Deg*grip);
+            const XMVECTOR chest=chestAt(lean);
             SetRotation(keys,rig.upperBody,chest);
             SetRotation(keys,rig.neck,XMQuaternionRotationRollPitchYaw(0,-yaw*0.4f,0));
             arms(19.0f*Deg,19.0f*Deg,rig.armLower[0],rig.armLower[1],54.0f*Deg,54.0f*Deg);
-            auto chestSees=[&](FXMVECTOR at){return XMVectorAdd(tilt,XMVector3Rotate(XMVectorSubtract(at,tilt),XMQuaternionConjugate(chest)));};
             for(int side=0;side<2&&rig.upperBody>=0;++side)
             {
                 if(rig.arm[side]<0||rig.elbow[side]<0)continue;
@@ -3079,20 +2031,8 @@ namespace MikuMikuDesktopPerch
                     if(far>armReach)wrist=XMVectorAdd(shoulderAt,XMVectorScale(to,armReach/far));
                 }
                 std::array<float,4> curl{0.12f,0.14f,0.16f,0.18f};
-                if(grip>0)
-                {
-                    // The palm against the seat's side, fingers down over its edge.
-                    const XMVECTOR gripFingers=XMVectorSet(o*0.1f,-1,-0.2f,0),gripPalm=XMVectorSet(-o,0,0,0);
-                    const XMVECTOR on=XMVectorSet(o*(chairGripAt.x+0.012f*L),chairGripAt.y+hipY-seat,chairGripAt.z,0);
-                    wrist=XMVectorLerp(wrist,chestSees(XMVectorSubtract(on,PalmOffset(side,gripFingers,gripPalm))),grip);
-                    // Between the two, up and over the thigh rather than through it.
-                    wrist=XMVectorAdd(wrist,XMVectorScale(XMVectorSet(o*0.05f,0.14f,0,0),L*std::sin(XM_PI*grip)));
-                    fingers=XMVectorLerp(XMVector3Normalize(fingers),XMVector3Normalize(gripFingers),grip);
-                    palm=XMVectorLerp(palm,gripPalm,grip);
-                    for(float& c:curl)c+=(0.75f-c)*grip;
-                }
                 // Not kept off the body as it stands: its skirt or coat front lies under the hand here.
-                ReachArm(keys,side,wrist,XMVectorSet(o,-0.3f,0.5f,0),grip,false);
+                ReachArm(keys,side,wrist,XMVectorSet(o,-0.3f,0.5f,0),0,false);
                 AimHand(keys,side,fingers,palm);
                 CurlFingers(keys,side,curl);
             }
@@ -3188,7 +2128,8 @@ namespace MikuMikuDesktopPerch
         }
     }
 
-    void GeneratedMotion::Apply(PMX::Pose& pose,double dt)
+
+    void GeneratedMotion::Apply(mmp::RigPose& pose,double dt,bool inPlace)
     {
         if(overrides.empty())return;
         clock+=dt;
@@ -3197,7 +2138,6 @@ namespace MikuMikuDesktopPerch
         // What this frame's motion does, for the stops after it is solved.
         wristDriven={};
         wristHeld={};
-        leanDriven=false;
         stopDt=dt;
 
         std::vector<Key> target(overrides.size());
@@ -3208,10 +2148,11 @@ namespace MikuMikuDesktopPerch
             {
                 if(!Posed(pose,i)){target[i]={};continue;}
                 const auto& k=pose.boneKeys[overrides[i]];
-                target[i]={k.rotation,k.position};
+                target[i]={AsFloat(k.rotation),AsFloat(k.position)};
             }
             walkAmount=0;
             yaw=0;
+            if(gesturesOverMotion)Gestures(target,dt);
         }
         else if(perch&&(activity==Activity::Sit||activity==Activity::Hang||activity==Activity::Walk))PerchKeys(pose,target,dt);
         else if(ClipGait())ClipGaitKeys(pose,target,dt);
@@ -3237,8 +2178,6 @@ namespace MikuMikuDesktopPerch
         }
         lastOutput=out;
         ApplyReaction(out,dt);
-        ApplyHold(out,dt);
-        ApplySwing(out,dt);
 
         // Landing crouch on top of whatever comes next (the knees bend through the foot IK).
         if(rig.groove>=0&&landTime<0.8)
@@ -3252,8 +2191,8 @@ namespace MikuMikuDesktopPerch
         {
             if(!Posed(pose,i))continue;
             auto& k=pose.boneKeys[overrides[i]];
-            k.rotation=out[i].rotation;
-            k.position=out[i].position;
+            k.rotation=AsQuaternion(out[i].rotation);
+            k.position=AsVector(out[i].position);
         }
         if(rig.grooveOnCenter&&slot[rig.groove]>=0&&static_cast<size_t>(rig.center)<pose.boneKeys.size())
         {
@@ -3262,14 +2201,15 @@ namespace MikuMikuDesktopPerch
             c.x+=g.x;c.y+=g.y;c.z+=g.z;
         }
         // Face morphs of the current gesture (on top of what the pose already has).
-        if(activity!=Activity::Idle||!generatedIdle){morphOut.clear();gesture=Gesture::None;gestureWeight=0;}
+        if(activity!=Activity::Idle||(!generatedIdle&&!gesturesOverMotion)){morphOut.clear();gesture=Gesture::None;gestureWeight=0;}
         // A reaction's face replaces the gesture's (a wink under a smile over-deforms).
         for(const auto& [morph,weight]:morphOut)
-            if(static_cast<size_t>(morph)<pose.morphKeys.size())pose.morphKeys[morph].value=std::max(pose.morphKeys[morph].value,weight*(1-reactionWeight));
+            if(static_cast<size_t>(morph)<pose.morphKeys.size()){pose.morphKeys[morph].value=std::max(pose.morphKeys[morph].value,weight*(1-reactionWeight));pose.morphKeys[morph].active=true;}
         for(const auto& [morph,weight]:reactionMorphs)
-            if(static_cast<size_t>(morph)<pose.morphKeys.size())pose.morphKeys[morph].value=std::max(pose.morphKeys[morph].value,weight);
+            if(static_cast<size_t>(morph)<pose.morphKeys.size()){pose.morphKeys[morph].value=std::max(pose.morphKeys[morph].value,weight);pose.morphKeys[morph].active=true;}
 
-        AddRootOffset(pose);
+        if(inPlace)rootOffset=reportedOffset=0;  // The desktop window itself travels.
+        else AddRootOffset(pose);
     }
 
     // The user's walking (or running) motion, made in place facing the front, turned to the side
@@ -3277,11 +2217,11 @@ namespace MikuMikuDesktopPerch
     // turns with them and 上半身 a little less (the chest stays toward the viewer). センター's
     // height goes to グルーブ (センター moves on the ground only), and the body travels at the
     // motion's own ground speed so the planted foot stays put.
-    void GeneratedMotion::ClipGaitKeys(const PMX::Pose& pose,std::vector<Key>& keys,double dt)
+    void GeneratedMotion::ClipGaitKeys(const mmp::RigPose& pose,std::vector<Key>& keys,double dt)
     {
         activityTime+=dt;
         const float follow=static_cast<float>(1.0-std::exp(-dt/0.18));
-        const float targetYaw=facingWalk?0.0f:-direction*WalkYaw;
+        const float targetYaw=-direction*WalkYaw;
         yaw+=(targetYaw-yaw)*follow;
         const float turned=1.0f-std::min(1.0f,std::abs(targetYaw-yaw)/(40.0f*Deg));
         walkAmount=Approach(walkAmount,turned,static_cast<float>(dt/0.3));
@@ -3289,7 +2229,7 @@ namespace MikuMikuDesktopPerch
         {
             if(!Posed(pose,i)){keys[i]={};continue;}
             const auto& k=pose.boneKeys[overrides[i]];
-            keys[i]={k.rotation,k.position};
+            keys[i]={AsFloat(k.rotation),AsFloat(k.position)};
         }
         TurnKeys(keys);
         const float speed=clipSpeed[activity==Activity::Run?1:0];
@@ -3300,7 +2240,7 @@ namespace MikuMikuDesktopPerch
     // A window motion (see SetPerch), taken as it is. One that moves forward is turned to the
     // side like a walking motion; the body travels by the motion's own step, so a planted hand
     // or knee stays put. Resting (or moving sideways), she turns back to face the viewer.
-    void GeneratedMotion::PerchKeys(const PMX::Pose& pose,std::vector<Key>& keys,double dt)
+    void GeneratedMotion::PerchKeys(const mmp::RigPose& pose,std::vector<Key>& keys,double dt)
     {
         activityTime+=dt;
         const float follow=static_cast<float>(1.0-std::exp(-dt/0.18));
@@ -3310,7 +2250,7 @@ namespace MikuMikuDesktopPerch
         {
             if(!Posed(pose,i)){keys[i]={};continue;}
             const auto& k=pose.boneKeys[overrides[i]];
-            keys[i]={k.rotation,k.position};
+            keys[i]={AsFloat(k.rotation),AsFloat(k.position)};
         }
         if(std::abs(yaw)>1e-4f)TurnKeys(keys);
         rootOffset+=perchTurn?perchStep*XMVectorGetX(XMVector3TransformNormal(XMVectorSet(0,0,-1,0),XMMatrixRotationY(yaw))):perchStep;
@@ -3347,7 +2287,7 @@ namespace MikuMikuDesktopPerch
 
     // Accumulated walking travel: センター carries the body, the foot IK targets (parented to
     // 全ての親, not センター) are shifted alongside so every activity stays under the body.
-    void GeneratedMotion::AddRootOffset(PMX::Pose& pose) const
+    void GeneratedMotion::AddRootOffset(mmp::RigPose& pose) const
     {
         if(rootOffset==0.0f)return;
         if(rig.center>=0&&static_cast<size_t>(rig.center)<pose.boneKeys.size())pose.boneKeys[rig.center].position.x+=rootOffset;

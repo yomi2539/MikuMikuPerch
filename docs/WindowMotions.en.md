@@ -42,4 +42,4 @@ Attach the VMD files and how to credit you to a GitHub issue. The bones (hair, s
 
 ## Checking
 
-How your own were taken (in front or behind, resting or moving) is written to the log (`%LOCALAPPDATA%\MikuMikuDesktopPerch\log.txt`) when you add them.
+How your own were taken (in front or behind, resting or moving) is written to the log (`%LOCALAPPDATA%\MikuMikuPerch\log.txt`) when you add them.

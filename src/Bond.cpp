@@ -1,20 +1,17 @@
 #define NOMINMAX
 #include "Bond.hpp"
 #include "Memory.hpp"
-#include "Settings.hpp"
-#include <windows.h>
-#include <bcrypt.h>
-#include <wincrypt.h>
+#include "qt/services/CharacterData.hpp"
+#include <QMessageAuthenticationCode>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <vector>
-#pragma comment(lib,"bcrypt.lib")
-#pragma comment(lib,"crypt32.lib")
 
-namespace MikuMikuDesktopPerch
+
+namespace MikuMikuPerch
 {
     namespace
     {
@@ -27,48 +24,15 @@ namespace MikuMikuDesktopPerch
         // edited in a text editor.
         constexpr unsigned char Scramble[]={0x5A,0x1F,0xC3,0x77,0x08,0xE4,0x92,0x3D,0x6B,0xA0,0x4E,0xD1,0x29,0x87,0xF5,0x13,
                                             0xB8,0x61,0x0C,0x9F,0x46,0xEA,0x35,0x7C,0xD3,0x58,0xAF,0x02,0x91,0x6E,0xC7,0x24};
-        constexpr char SignKey[]="MikuMikuDesktopPerch/bond/2026";
+        constexpr char SignKey[]="MikuMikuPerch/bond/2026";
 
         struct Rule {BondAction action;const wchar_t* name;int each,cap;};
         constexpr Rule Rules[]={{BondAction::Present,L"present",10,10},{BondAction::Talk,L"talk",2,10},{BondAction::Click,L"click",1,5},
-                                {BondAction::Focus,L"focus",3,12},{BondAction::Todo,L"todo",2,6},{BondAction::Dungeon,L"dungeon",3,9},
-                                {BondAction::Mahjong,L"mahjong",3,9},{BondAction::Hanafuda,L"hanafuda",3,9},{BondAction::Othello,L"othello",3,9},{BondAction::Gomoku,L"gomoku",3,9},{BondAction::Shogi,L"shogi",3,9},{BondAction::HexWar,L"hexwar",3,9},{BondAction::Blackjack,L"blackjack",3,9},{BondAction::OldMaid,L"oldmaid",3,9},{BondAction::Poker,L"poker",3,9},{BondAction::GinRummy,L"ginrummy",3,9},{BondAction::Chess,L"chess",3,9},{BondAction::Solitaire,L"solitaire",3,9},{BondAction::Forts,L"forts",3,9},{BondAction::PageOne,L"pageone",3,9},{BondAction::BlockTower,L"blocktower",3,9}};
-
-        std::wstring FromUtf8(const std::string& text)
-        {
-            if(text.empty())return {};
-            const int n=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
-            std::wstring out(static_cast<size_t>(n),L'\0');
-            MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n);
-            return out;
-        }
-
-        std::string ToUtf8(const std::wstring& text)
-        {
-            if(text.empty())return {};
-            const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-            std::string out(static_cast<size_t>(n),'\0');
-            WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n,nullptr,nullptr);
-            return out;
-        }
+                                {BondAction::Focus,L"focus",3,12},{BondAction::Todo,L"todo",2,6}};
 
         std::string Sign(const std::string& data)
         {
-            BCRYPT_ALG_HANDLE algorithm=nullptr;
-            BCRYPT_HASH_HANDLE hash=nullptr;
-            unsigned char digest[32]{};
-            bool ok=false;
-            if(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,BCRYPT_ALG_HANDLE_HMAC_FLAG))&&
-               BCRYPT_SUCCESS(BCryptCreateHash(algorithm,&hash,nullptr,0,reinterpret_cast<PUCHAR>(const_cast<char*>(SignKey)),sizeof(SignKey)-1,0))&&
-               BCRYPT_SUCCESS(BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),static_cast<ULONG>(data.size()),0))&&
-               BCRYPT_SUCCESS(BCryptFinishHash(hash,digest,sizeof(digest),0)))
-                ok=true;
-            if(hash)BCryptDestroyHash(hash);
-            if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);
-            if(!ok)return {};
-            std::string hex;
-            for(const unsigned char b:digest){char two[3]{};sprintf_s(two,"%02x",b);hex+=two;}
-            return hex;
+            return QMessageAuthenticationCode::hash(QByteArray::fromStdString(data),SignKey,QCryptographicHash::Sha256).toHex().toStdString();
         }
 
         void Mix(std::string& data)
@@ -78,22 +42,14 @@ namespace MikuMikuDesktopPerch
 
         std::string ToBase64(const std::string& data)
         {
-            DWORD n=0;
-            const auto bytes=reinterpret_cast<const BYTE*>(data.data());
-            if(!CryptBinaryToStringA(bytes,static_cast<DWORD>(data.size()),CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,nullptr,&n))return {};
-            std::string out(n,'\0');
-            if(!CryptBinaryToStringA(bytes,static_cast<DWORD>(data.size()),CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,out.data(),&n))return {};
-            out.resize(n);
-            return out;
+            return QByteArray::fromStdString(data).toBase64().toStdString();
         }
 
         bool FromBase64(const std::string& text,std::string& data)
         {
-            DWORD n=0;
-            if(!CryptStringToBinaryA(text.data(),static_cast<DWORD>(text.size()),CRYPT_STRING_BASE64,nullptr,&n,nullptr,nullptr))return false;
-            data.assign(n,'\0');
-            if(!CryptStringToBinaryA(text.data(),static_cast<DWORD>(text.size()),CRYPT_STRING_BASE64,reinterpret_cast<BYTE*>(data.data()),&n,nullptr,nullptr))return false;
-            data.resize(n);
+            const auto result=QByteArray::fromBase64Encoding(QByteArray::fromStdString(text),QByteArray::AbortOnBase64DecodingErrors);
+            if (!result) return false;
+            data=result.decoded.toStdString();
             return true;
         }
 
@@ -101,8 +57,8 @@ namespace MikuMikuDesktopPerch
         bool ReadSigned(const std::wstring& file,std::string& body)
         {
             std::error_code ec;
-            if(!std::filesystem::is_regular_file(file,ec)||std::filesystem::file_size(file,ec)>MaxFileSize)return false;
-            std::ifstream in(std::filesystem::path(file),std::ios::binary);
+            if(!std::filesystem::is_regular_file(NativePath(file),ec)||std::filesystem::file_size(NativePath(file),ec)>MaxFileSize)return false;
+            std::ifstream in(NativePath(file),std::ios::binary);
             std::string header,text,signature;
             std::getline(in,header);
             std::getline(in,text);
@@ -139,7 +95,7 @@ namespace MikuMikuDesktopPerch
         if(file.empty())return;
         std::string body;
         std::error_code ec;
-        const bool there=std::filesystem::exists(file,ec);
+        const bool there=std::filesystem::exists(NativePath(file),ec);
         if(!ReadSigned(file,body))
         {
             const bool backup=ReadSigned(file+L".bak",body);
@@ -190,16 +146,13 @@ namespace MikuMikuDesktopPerch
         const std::string data=std::string(Header)+"\n"+encoded+"\n"+signature+"\n";
         // Written beside the file and moved over it (the old one kept as .bak), so a crash
         // never leaves half a file and a damaged one can be recovered from.
-        const std::wstring temp=file+L".tmp",backup=file+L".bak";
-        {
-            std::ofstream out(std::filesystem::path(temp),std::ios::binary|std::ios::trunc);
-            if(!out)return false;
-            out.write(data.data(),static_cast<std::streamsize>(data.size()));
-            if(!out)return false;
-        }
         std::string current;
-        if(ReadSigned(file,current))CopyFileW(file.c_str(),backup.c_str(),FALSE);
-        return MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+        if(ReadSigned(file,current))
+        {
+            QFile original(QString::fromStdWString(file));
+            if(original.open(QIODevice::ReadOnly)) WriteCharacterData(file+L".bak",original.readAll().toStdString());
+        }
+        return WriteCharacterData(file,data);
     }
 
     void Bond::CarryOver(const std::wstring& since)
