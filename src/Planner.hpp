@@ -3,10 +3,10 @@
 #include <string>
 #include <vector>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     // Timers, reminders and the to-do list: the user's, shared by all characters. Kept in
-    // %LOCALAPPDATA%\MikuMikuDesktopPerch\planner.txt (UTF-8), so they survive a restart; a
+    // %LOCALAPPDATA%\MikuMikuPerch\planner.txt (UTF-8), so they survive a restart; a
     // reminder that came due while the app was closed is told late.
     //
     // Times are seconds since 1970 (UTC, as std::time gives them).

@@ -2,7 +2,7 @@
 
 [日本語](MotionRules.md)
 
-The motions MikuMikuDesktopPerch generates, or layers on top, in the program follow the basic conventions of MMD motions.
+The motions MikuMikuPerch generates, or layers on top, in the program follow the basic conventions of MMD motions.
 This keeps them usable as they are in other models and tools when written out as VMD.
 
 Bone names are given in Japanese as they appear in standard MMD models, with English in parentheses.

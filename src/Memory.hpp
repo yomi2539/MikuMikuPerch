@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     // What a character remembers from its conversations: short notes about the person it
     // talks with, each with the day it was learnt. Kept per model next to its profile, in

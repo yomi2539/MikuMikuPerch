@@ -1,17 +1,14 @@
 #pragma once
-#include <windows.h>
-#include <atomic>
 #include <cstdint>
 #include <string>
-#include <thread>
 #include <vector>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     // A Google Calendar read through its secret address in iCal format (Settings → the
     // calendar → "Secret address in iCal format"). Read only: nothing is ever written to the
-    // calendar. The address works like a password, so it is kept encrypted for this Windows
-    // user (DPAPI), only ever sent to calendar.google.com over HTTPS, and never written to logs.
+    // calendar. The address works like a password, so it is kept in this user's platform credential storage
+    // (Windows DPAPI or the desktop Secret Service on Linux), only ever sent to calendar.google.com over HTTPS, and never written to logs.
     struct CalendarEvent
     {
         std::wstring title;
@@ -29,37 +26,8 @@ namespace MikuMikuDesktopPerch
     // Times with a time zone are taken as this computer's local time.
     std::vector<CalendarEvent> ReadCalendar(const std::string& ics,std::int64_t from,std::int64_t to);
 
-    // Text encrypted for this Windows user ("dpapi:" + base64), and back (empty when it cannot
-    // be read, as on another computer).
+    // An opaque value safe to store in the settings file.
     std::wstring ProtectText(const std::wstring& text);
     std::wstring UnprotectText(const std::wstring& stored);
 
-    // Fetching in the background.
-    struct CalendarResult
-    {
-        std::vector<CalendarEvent> events;
-        std::wstring error;
-        bool report=false;   // the user just set the address: say how it went
-    };
-
-    class CalendarFeed
-    {
-    public:
-        // Done: wParam is a heap-allocated CalendarResult* the receiver deletes.
-        static constexpr UINT FetchedMessage=WM_APP+40;
-
-        explicit CalendarFeed(HWND notify):notify(notify){}
-        ~CalendarFeed();
-        CalendarFeed(const CalendarFeed&)=delete;
-        CalendarFeed& operator=(const CalendarFeed&)=delete;
-
-        // Today's and the next two days' events.
-        void Fetch(const std::wstring& address,bool report);
-        bool Busy() const {return busy;}
-
-    private:
-        HWND notify;
-        std::thread worker;
-        std::atomic<bool> busy{false};
-    };
 }

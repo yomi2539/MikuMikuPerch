@@ -8,7 +8,7 @@
 // the Open JTalk dictionary, all loaded from the folder the user names. Nothing of VOICEVOX
 // ships with this program. Calls are serialized; every function returns an explanation on
 // failure (empty on success).
-namespace MikuMikuDesktopPerch::VoicevoxCore
+namespace MikuMikuPerch::VoicevoxCore
 {
     // The folder holding voicevox_core.dll: folder itself or its vv-engine (VOICEVOX's layout).
     // Empty when neither has it.

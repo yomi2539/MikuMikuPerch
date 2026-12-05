@@ -1,8 +1,10 @@
 #define NOMINMAX
 #include "Planner.hpp"
-#include "Memory.hpp"
 #include "Text.hpp"
-#include <windows.h>
+#include <QDir>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QString>
 #include <algorithm>
 #include <ctime>
 #include <cwctype>
@@ -11,7 +13,7 @@
 #include <regex>
 #include <sstream>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     namespace
     {
@@ -20,29 +22,19 @@ namespace MikuMikuDesktopPerch
 
         std::wstring FromUtf8(const std::string& text)
         {
-            if(text.empty())return {};
-            const int n=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
-            std::wstring out(static_cast<size_t>(n),L'\0');
-            MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n);
-            return out;
+            return QString::fromUtf8(text).toStdWString();
         }
 
         std::string ToUtf8(const std::wstring& text)
         {
-            if(text.empty())return {};
-            const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-            std::string out(static_cast<size_t>(n),'\0');
-            WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n,nullptr,nullptr);
-            return out;
+            return QString::fromStdWString(text).toUtf8().toStdString();
         }
 
         std::filesystem::path PlannerFile(bool create)
         {
-            wchar_t base[MAX_PATH]{};
-            if(!GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH))return {};
-            const std::filesystem::path folder=std::filesystem::path(base)/L"MikuMikuDesktopPerch";
-            if(create){std::error_code ec;std::filesystem::create_directories(folder,ec);}
-            return folder/L"planner.txt";
+            const QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+            if(create && !dir.mkpath(".")) return {};
+            return std::filesystem::path(dir.filePath("planner.txt").toStdU16String());
         }
 
         bool IsSpace(wchar_t c){return c==L' '||c==L'\t'||c==L'\r'||c==L'\n'||c==L'　';}
@@ -63,7 +55,11 @@ namespace MikuMikuDesktopPerch
         {
             std::tm tm{};
             const std::time_t t=static_cast<std::time_t>(at);
+            #ifdef _WIN32
             localtime_s(&tm,&t);
+#else
+            localtime_r(&t,&tm);
+#endif
             return tm;
         }
         std::int64_t Make(std::tm tm){tm.tm_isdst=-1;return static_cast<std::int64_t>(std::mktime(&tm));}
@@ -154,7 +150,7 @@ namespace MikuMikuDesktopPerch
             static constexpr const wchar_t* Japanese=L"日月火水木金土";
             if(w.size()==1)if(const wchar_t* p=wcschr(Japanese,w[0]))return static_cast<int>(p-Japanese);
             static constexpr const wchar_t* English[]={L"sun",L"mon",L"tue",L"wed",L"thu",L"fri",L"sat"};
-            for(int i=0;i<7;++i)if(_wcsnicmp(w.c_str(),English[i],3)==0)return i;
+            for(int i=0;i<7;++i)if(QString::fromStdWString(w).startsWith(QString::fromWCharArray(English[i]), Qt::CaseInsensitive))return i;
             return -1;
         }
 
@@ -177,11 +173,11 @@ namespace MikuMikuDesktopPerch
         int Month(const std::wstring& m)
         {
             static constexpr const wchar_t* Names[]={L"jan",L"feb",L"mar",L"apr",L"may",L"jun",L"jul",L"aug",L"sep",L"oct",L"nov",L"dec"};
-            for(int i=0;i<12;++i)if(_wcsnicmp(m.c_str(),Names[i],3)==0)return i+1;
+            for(int i=0;i<12;++i)if(QString::fromStdWString(m).startsWith(QString::fromWCharArray(Names[i]), Qt::CaseInsensitive))return i+1;
             return 0;
         }
 
-        int Number(const std::wssub_match& m){return m.matched?_wtoi(m.str().c_str()):0;}
+        int Number(const std::wssub_match& m){return m.matched?QString::fromStdWString(m.str()).toInt():0;}
 
         // A todo item's words without the quotes and particles around them.
         std::wstring ItemWords(std::wstring t)
@@ -199,14 +195,14 @@ namespace MikuMikuDesktopPerch
     {
         const std::tm t=Local(at);
         wchar_t text[16]{};
-        swprintf_s(text,L"%04d-%02d-%02d",t.tm_year+1900,t.tm_mon+1,t.tm_mday);
+        std::swprintf(text,std::size(text),L"%04d-%02d-%02d",t.tm_year+1900,t.tm_mon+1,t.tm_mday);
         return text;
     }
 
     std::wstring DayText(const std::wstring& date,std::int64_t now)
     {
         int y=0,m=0,d=0;
-        if(swscanf_s(date.c_str(),L"%d-%d-%d",&y,&m,&d)!=3)return date;
+        if(std::swscanf(date.c_str(),L"%d-%d-%d",&y,&m,&d)!=3)return date;
         if(date==DateOf(now))return T(L"今日",L"today");
         if(date==DateOf(AddDays(now,1)))return T(L"明日",L"tomorrow");
         std::tm tm{};
@@ -217,12 +213,12 @@ namespace MikuMikuDesktopPerch
         {
             static constexpr const wchar_t* Days[]={L"Sun",L"Mon",L"Tue",L"Wed",L"Thu",L"Fri",L"Sat"};
             static constexpr const wchar_t* Months[]={L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"};
-            swprintf_s(text,L"%s, %s %d",Days[t.tm_wday%7],Months[t.tm_mon%12],t.tm_mday);
+            std::swprintf(text,std::size(text),L"%ls, %ls %d",Days[t.tm_wday%7],Months[t.tm_mon%12],t.tm_mday);
         }
         else
         {
             static constexpr const wchar_t* Days[]={L"日",L"月",L"火",L"水",L"木",L"金",L"土"};
-            swprintf_s(text,L"%d月%d日（%s）",t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7]);
+            std::swprintf(text,std::size(text),L"%d月%d日（%ls）",t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7]);
         }
         return text;
     }
@@ -257,11 +253,11 @@ namespace MikuMikuDesktopPerch
             {
                 Alarm a;
                 a.id=nextId++;
-                a.due=_wtoi64(f[1].c_str());
-                a.timerSeconds=std::max(0,_wtoi(f[2].c_str()));
+                a.due=std::wcstoll(f[1].c_str(),nullptr,10);
+                a.timerSeconds=std::max(0,int(std::wcstol(f[2].c_str(),nullptr,10)));
                 // "0" once, "1" every day, "w<bits>" on some weekdays.
                 if(f[3]==L"1")a.days=RepeatDays::Every;
-                else if(!f[3].empty()&&f[3][0]==L'w')a.days=_wtoi(f[3].c_str()+1)&RepeatDays::Every;
+                else if(!f[3].empty()&&f[3][0]==L'w')a.days=int(std::wcstol(f[3].c_str()+1,nullptr,10))&RepeatDays::Every;
                 a.text=Tidy(f[4]);
                 if(a.due>0)alarms.push_back(a);
             }
@@ -286,14 +282,9 @@ namespace MikuMikuDesktopPerch
             all+=L"alarm\t"+std::to_wstring(a.due)+L"\t"+std::to_wstring(a.timerSeconds)+L"\t"+repeat+L"\t"+a.text+L"\n";
         }
         for(const auto& t:todos)all+=L"todo\t"+t.added+L"\t"+t.text+L"\t"+t.due+L"\t"+t.told+L"\n";
-        const auto temp=path.wstring()+L".tmp";
-        {
-            std::ofstream out(temp,std::ios::binary|std::ios::trunc);
-            const std::string bytes=ToUtf8(all);
-            out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
-            if(!out)return false;
-        }
-        return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)!=0;
+        const auto bytes=ToUtf8(all);
+        QSaveFile out(QString::fromStdU16String(path.u16string()));
+        return out.open(QIODevice::WriteOnly) && out.write(bytes.data(),qsizetype(bytes.size()))==qsizetype(bytes.size()) && out.commit();
     }
 
     void Planner::Sort(){std::stable_sort(alarms.begin(),alarms.end(),[](const Alarm& a,const Alarm& b){return a.due<b.due;});}
@@ -398,8 +389,8 @@ namespace MikuMikuDesktopPerch
             else if(has(LR"(今日|きょう|today|tonight)"))offset=0;
             else if(has(LR"((\d{1,2})\s*月\s*(\d{1,2})\s*日)")||has(LR"((\d{1,2})/(\d{1,2}))")||has(LR"((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}))"))
             {
-                const int month=std::iswdigit(d[1].str()[0])?_wtoi(d[1].str().c_str()):Month(d[1].str());
-                const int day=_wtoi(d[2].str().c_str());
+                const int month=std::iswdigit(d[1].str()[0])?QString::fromStdWString(d[1].str()).toInt():Month(d[1].str());
+                const int day=QString::fromStdWString(d[2].str()).toInt();
                 if(month<1||month>12||day<1||day>31)return {};
                 std::tm at=today;
                 at.tm_mon=month-1;at.tm_mday=day;at.tm_hour=12;at.tm_min=at.tm_sec=0;
@@ -411,7 +402,7 @@ namespace MikuMikuDesktopPerch
                 const int wd=Weekday(d[2].str());
                 if(wd<0)return {};
                 const std::wstring which=d[1].str();
-                if(which.find(L"来週")!=std::wstring::npos||_wcsnicmp(which.c_str(),L"next",4)==0)
+                if(which.find(L"来週")!=std::wstring::npos||QString::fromStdWString(which).startsWith("next", Qt::CaseInsensitive))
                     offset=7-(today.tm_wday+6)%7+(wd+6)%7;
                 else offset=(wd-today.tm_wday+7)%7;
             }
@@ -533,8 +524,8 @@ namespace MikuMikuDesktopPerch
         {
             days=RepeatDays::Every;
             const std::wstring w=m[0].str();
-            if(w.find(L"晩")!=std::wstring::npos||w.find(L"夜")!=std::wstring::npos||_wcsicmp(m[1].str().c_str(),L"evening")==0||_wcsicmp(m[1].str().c_str(),L"night")==0)afternoon=1;
-            if(w.find(L"朝")!=std::wstring::npos||_wcsicmp(m[1].str().c_str(),L"morning")==0)afternoon=-1;
+            if(w.find(L"晩")!=std::wstring::npos||w.find(L"夜")!=std::wstring::npos||QString::fromStdWString(m[1].str()).compare("evening",Qt::CaseInsensitive)==0||QString::fromStdWString(m[1].str()).compare("night",Qt::CaseInsensitive)==0)afternoon=1;
+            if(w.find(L"朝")!=std::wstring::npos||QString::fromStdWString(m[1].str()).compare("morning",Qt::CaseInsensitive)==0)afternoon=-1;
             take(m);
         }
 
@@ -563,7 +554,7 @@ namespace MikuMikuDesktopPerch
         }
         else if(find(LR"((?:\bat\s+)?\b(noon|midday|midnight)\b)"))
         {
-            hour=_wcsicmp(m[1].str().c_str(),L"midnight")==0?0:12;
+            hour=QString::fromStdWString(m[1].str()).compare("midnight",Qt::CaseInsensitive)==0?0:12;
             afternoon=-1;
             take(m);
         }
@@ -571,7 +562,7 @@ namespace MikuMikuDesktopPerch
         if(hour>=0&&find(LR"(\b(?:in the|this)\s+(morning|afternoon|evening)\b|\b(tonight|at night)\b)"))
         {
             const std::wstring w=m[1].matched?m[1].str():m[2].str();
-            afternoon=_wcsicmp(w.c_str(),L"morning")==0?-1:1;
+            afternoon=QString::fromStdWString(w).compare("morning",Qt::CaseInsensitive)==0?-1:1;
             take(m);
         }
 
@@ -590,7 +581,7 @@ namespace MikuMikuDesktopPerch
             const std::wstring which=m[1].str();
             if(wd>=0)
             {
-                if(which.find(L"来週")!=std::wstring::npos||_wcsnicmp(which.c_str(),L"next",4)==0)
+                if(which.find(L"来週")!=std::wstring::npos||QString::fromStdWString(which).startsWith("next", Qt::CaseInsensitive))
                 {
                     const int sinceMonday=(today.tm_wday+6)%7;
                     dayOffset=7-sinceMonday+(wd+6)%7;
@@ -613,7 +604,7 @@ namespace MikuMikuDesktopPerch
                 const std::wsmatch& d=*it;
                 if(overlaps(d))continue;
                 const std::wstring unit=d[0].str(),n=d[1].str();
-                double value=_wtof(n.c_str());
+                double value=QString::fromStdWString(n).toDouble();
                 if(n==L"half")seconds+=30*60;
                 else if(n==L"an"||n==L"An")seconds+=60*60;
                 else if(n==L"a"||n==L"A")seconds+=60;
@@ -730,7 +721,7 @@ namespace MikuMikuDesktopPerch
         const std::tm t=Local(now);
         wchar_t clock[64]{};
         static constexpr const wchar_t* Days[]={L"Sun",L"Mon",L"Tue",L"Wed",L"Thu",L"Fri",L"Sat"};
-        swprintf_s(clock,L"%04d-%02d-%02d (%s) %02d:%02d",t.tm_year+1900,t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7],t.tm_hour,t.tm_min);
+        std::swprintf(clock,std::size(clock),L"%04d-%02d-%02d (%ls) %02d:%02d",t.tm_year+1900,t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7],t.tm_hour,t.tm_min);
         if(English())return
             std::wstring(L"It is now ")+clock+L".\n"
             L"If the message below asks to set a timer, to be reminded of something at a time, to do something with the to-do list, "
@@ -788,7 +779,7 @@ namespace MikuMikuDesktopPerch
             if(head.rfind(L"timer",0)==0)
             {
                 const std::wstring n=Tidy(head.substr(5));
-                int seconds=_wtoi(n.c_str());
+                int seconds=QString::fromStdWString(n).toInt();
                 if(!n.empty()&&(n.back()==L'm'))seconds*=60;
                 if(!n.empty()&&(n.back()==L'h'))seconds*=3600;
                 if(seconds<=0||seconds>99*3600)return {};
@@ -809,12 +800,12 @@ namespace MikuMikuDesktopPerch
                     if(which.find(L"weekday")!=std::wstring::npos)days=RepeatDays::Weekdays;
                     else if(which.find(L"weekend")!=std::wstring::npos)days=RepeatDays::Weekends;
                     else days=DaysIn(which);
-                    if(!days||swscanf_s(head.c_str()+space,L" %d:%d",&h,&mi)!=2)return {};
+                    if(!days||std::swscanf(head.c_str()+space,L" %d:%d",&h,&mi)!=2)return {};
                 }
-                else if(days){if(swscanf_s(head.c_str()+5,L" %d:%d",&h,&mi)!=2)return {};}
+                else if(days){if(std::swscanf(head.c_str()+5,L" %d:%d",&h,&mi)!=2)return {};}
                 else
                 {
-                    if(swscanf_s(head.c_str()+6,L" %d-%d-%d %d:%d",&y,&mo,&d,&h,&mi)!=5)return {};
+                    if(std::swscanf(head.c_str()+6,L" %d-%d-%d %d:%d",&y,&mo,&d,&h,&mi)!=5)return {};
                     at.tm_year=y-1900;at.tm_mon=mo-1;at.tm_mday=d;
                 }
                 if(h<0||h>23||mi<0||mi>59)return {};
@@ -830,10 +821,10 @@ namespace MikuMikuDesktopPerch
                 if(const size_t bar=text.find(L'|');bar!=std::wstring::npos)
                 {
                     int y=0,mo=0,d=0;
-                    if(swscanf_s(text.c_str()+bar+1,L" %d-%d-%d",&y,&mo,&d)==3&&y>=2000&&mo>=1&&mo<=12&&d>=1&&d<=31)
+                    if(std::swscanf(text.c_str()+bar+1,L" %d-%d-%d",&y,&mo,&d)==3&&y>=2000&&mo>=1&&mo<=12&&d>=1&&d<=31)
                     {
                         wchar_t date[16]{};
-                        swprintf_s(date,L"%04d-%02d-%02d",y,mo,d);
+                        std::swprintf(date,std::size(date),L"%04d-%02d-%02d",y,mo,d);
                         r.deadline=date;
                     }
                     r.text=ItemWords(text.substr(0,bar));
@@ -889,7 +880,7 @@ namespace MikuMikuDesktopPerch
         wchar_t clock[32]{};
         if(English())
         {
-            swprintf_s(clock,L"%d:%02d %s",(t.tm_hour+11)%12+1,t.tm_min,t.tm_hour<12?L"AM":L"PM");
+            std::swprintf(clock,std::size(clock),L"%d:%02d %ls",(t.tm_hour+11)%12+1,t.tm_min,t.tm_hour<12?L"AM":L"PM");
             static constexpr const wchar_t* Names[]={L"Sun",L"Mon",L"Tue",L"Wed",L"Thu",L"Fri",L"Sat"};
             if(repeat==RepeatDays::Every)return std::wstring(L"every day at ")+clock;
             if(repeat==RepeatDays::Weekdays)return std::wstring(L"weekdays at ")+clock;
@@ -900,11 +891,11 @@ namespace MikuMikuDesktopPerch
             static constexpr const wchar_t* Days[]={L"Sun",L"Mon",L"Tue",L"Wed",L"Thu",L"Fri",L"Sat"};
             static constexpr const wchar_t* Months[]={L"Jan",L"Feb",L"Mar",L"Apr",L"May",L"Jun",L"Jul",L"Aug",L"Sep",L"Oct",L"Nov",L"Dec"};
             wchar_t date[48]{};
-            swprintf_s(date,L"%s, %s %d at ",Days[t.tm_wday%7],Months[t.tm_mon%12],t.tm_mday);
+            std::swprintf(date,std::size(date),L"%ls, %ls %d at ",Days[t.tm_wday%7],Months[t.tm_mon%12],t.tm_mday);
             return date+std::wstring(clock);
         }
-        if(t.tm_min)swprintf_s(clock,L"%d時%d分",t.tm_hour,t.tm_min);
-        else swprintf_s(clock,L"%d時",t.tm_hour);
+        if(t.tm_min)std::swprintf(clock,std::size(clock),L"%d時%d分",t.tm_hour,t.tm_min);
+        else std::swprintf(clock,std::size(clock),L"%d時",t.tm_hour);
         static constexpr const wchar_t* Names[]={L"日",L"月",L"火",L"水",L"木",L"金",L"土"};
         if(repeat==RepeatDays::Every)return std::wstring(L"毎日")+clock;
         if(repeat==RepeatDays::Weekdays)return std::wstring(L"平日の")+clock;
@@ -915,7 +906,7 @@ namespace MikuMikuDesktopPerch
         if(days==2)return std::wstring(L"あさっての")+clock;
         static constexpr const wchar_t* Days[]={L"日",L"月",L"火",L"水",L"木",L"金",L"土"};
         wchar_t date[48]{};
-        swprintf_s(date,L"%d月%d日（%s）の",t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7]);
+        std::swprintf(date,std::size(date),L"%d月%d日（%ls）の",t.tm_mon+1,t.tm_mday,Days[t.tm_wday%7]);
         return date+std::wstring(clock);
     }
 }

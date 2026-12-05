@@ -1,5 +1,5 @@
 #pragma once
-#include <windows.h>
+#include <filesystem>
 
 #include <cstdint>
 #include <string>
@@ -9,7 +9,7 @@ namespace MotionTraceEditor::PreviewTextureFileLoader
 {
     // Uncompressed / RLE 24/32-bit TGA to straight RGBA8, top-left origin.
     bool LoadTgaPixels(
-        const std::wstring& path,
+        const std::filesystem::path& path,
         std::vector<std::uint8_t>& rgba,
-        UINT& width,UINT& height);
+        unsigned& width,unsigned& height);
 }

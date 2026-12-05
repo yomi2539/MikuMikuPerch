@@ -1,19 +1,26 @@
 #define NOMINMAX
 #include "Calendar.hpp"
-#include "HttpJson.hpp"
+#include <QDateTime>
+#include <QTimeZone>
+#include <functional>
+#include <QUrl>
+#include <QLibrary>
 #include "Text.hpp"
+#ifdef _WIN32
+#include <windows.h>
 #include <wincrypt.h>
+#endif
 #include <algorithm>
 #include <ctime>
 #include <map>
 #include <set>
 #include <sstream>
-#pragma comment(lib,"winhttp.lib")
-#pragma comment(lib,"crypt32.lib")
 
-namespace MikuMikuDesktopPerch
+
+
+namespace MikuMikuPerch
 {
-    using namespace Net;
+
 
     namespace
     {
@@ -24,18 +31,18 @@ namespace MikuMikuDesktopPerch
 
         std::wstring FromUtf8(const std::string& text)
         {
-            if(text.empty())return {};
-            const int n=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
-            std::wstring out(static_cast<size_t>(n),L'\0');
-            MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n);
-            return out;
+            return QString::fromUtf8(text).toStdWString();
         }
 
         std::tm Local(std::int64_t at)
         {
             std::tm tm{};
             const std::time_t t=static_cast<std::time_t>(at);
+            #ifdef _WIN32
             localtime_s(&tm,&t);
+#else
+            localtime_r(&t,&tm);
+#endif
             return tm;
         }
         std::int64_t Make(std::tm tm){tm.tm_isdst=-1;return static_cast<std::int64_t>(std::mktime(&tm));}
@@ -44,51 +51,6 @@ namespace MikuMikuDesktopPerch
         {
             const size_t a=s.find_first_not_of(L" \t\r\n　"),b=s.find_last_not_of(L" \t\r\n　");
             return a==std::wstring::npos?std::wstring():s.substr(a,b-a+1);
-        }
-
-        // GET the address from calendar.google.com over HTTPS, redirects not followed (the
-        // address goes nowhere else), at most MaxBytes.
-        std::wstring Get(const std::wstring& address,std::string& body)
-        {
-            if(const std::wstring problem=CheckCalendarAddress(address);!problem.empty())return problem;
-            Url url;
-            Crack(Trim(address),url);
-            HINTERNET session=WinHttpOpen(L"MikuMikuDesktopPerch",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
-            if(!session)return T(L"インターネットに接続できませんでした。",L"Could not connect to the internet.");
-            WinHttpSetTimeouts(session,10000,10000,15000,30000);
-            std::wstring error;
-            HINTERNET connection=WinHttpConnect(session,url.host.c_str(),url.port,0);
-            HINTERNET request=connection?WinHttpOpenRequest(connection,L"GET",url.path.c_str(),nullptr,WINHTTP_NO_REFERER,
-                                                            WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):nullptr;
-            if(request)
-            {
-                DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-                WinHttpSetOption(request,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy));
-            }
-            if(!request||!WinHttpSendRequest(request,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)||!WinHttpReceiveResponse(request,nullptr))
-                error=T(L"Googleカレンダーに接続できませんでした。",L"Could not connect to Google Calendar.");
-            else
-            {
-                DWORD status=0,size=sizeof(status);
-                WinHttpQueryHeaders(request,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&size,WINHTTP_NO_HEADER_INDEX);
-                if(status==404||status==403||status==401)
-                    error=T(L"カレンダーが見つかりませんでした。アドレスが正しいか（Googleカレンダーで作り直していないか）確かめてください。",
-                            L"The calendar was not found. Check the address (it changes when it is reset in Google Calendar).");
-                else if(status!=200)error=Fmt(T(L"Googleカレンダーから受け取れませんでした（{0}）。",L"Could not get the calendar ({0})."),{std::to_wstring(status)});
-                for(DWORD available=0;error.empty()&&WinHttpQueryDataAvailable(request,&available)&&available>0;)
-                {
-                    const size_t at=body.size();
-                    if(at+available>MaxBytes){error=T(L"カレンダーが大きすぎます。",L"The calendar is too large.");break;}
-                    body.resize(at+available);
-                    DWORD read=0;
-                    if(!WinHttpReadData(request,body.data()+at,available,&read)){error=T(L"受け取る途中で切れました。",L"The connection was lost on the way.");break;}
-                    body.resize(at+read);
-                }
-            }
-            if(request)WinHttpCloseHandle(request);
-            if(connection)WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
-            return error;
         }
 
         // ---- iCal ----
@@ -130,7 +92,7 @@ namespace MikuMikuDesktopPerch
         bool ReadTime(const std::string& value,std::int64_t& at,bool& allDay)
         {
             int y=0,mo=0,d=0,h=0,mi=0,s=0;
-            if(value.size()>=8&&sscanf_s(value.c_str(),"%4d%2d%2d",&y,&mo,&d)==3&&value.size()<15)
+            if(value.size()>=8&&std::sscanf(value.c_str(),"%4d%2d%2d",&y,&mo,&d)==3&&value.size()<15)
             {
                 std::tm tm{};
                 tm.tm_year=y-1900;tm.tm_mon=mo-1;tm.tm_mday=d;
@@ -138,10 +100,10 @@ namespace MikuMikuDesktopPerch
                 allDay=true;
                 return at>0;
             }
-            if(value.size()<15||sscanf_s(value.c_str(),"%4d%2d%2dT%2d%2d%2d",&y,&mo,&d,&h,&mi,&s)!=6)return false;
+            if(value.size()<15||std::sscanf(value.c_str(),"%4d%2d%2dT%2d%2d%2d",&y,&mo,&d,&h,&mi,&s)!=6)return false;
             std::tm tm{};
             tm.tm_year=y-1900;tm.tm_mon=mo-1;tm.tm_mday=d;tm.tm_hour=h;tm.tm_min=mi;tm.tm_sec=s;
-            at=value.back()=='Z'?static_cast<std::int64_t>(_mkgmtime(&tm)):Make(tm);
+            at=value.back()=='Z'?QDateTime(QDate(y,mo,d),QTime(h,mi,s),Qt::UTC).toSecsSinceEpoch():Make(tm);
             allDay=false;
             return at>0;
         }
@@ -282,17 +244,14 @@ namespace MikuMikuDesktopPerch
 
     std::wstring CheckCalendarAddress(const std::wstring& address)
     {
-        const std::wstring text=Trim(address);
-        Url url;
-        std::wstring host=url.host;
-        if(!Crack(text,url)||!url.secure)return T(L"Googleカレンダーの「iCal形式の非公開アドレス」（https://calendar.google.com/... で始まるもの）を入れてください。",
-                                                    L"Enter the calendar's \"Secret address in iCal format\" (starting with https://calendar.google.com/).");
-        host=url.host;
-        std::transform(host.begin(),host.end(),host.begin(),[](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
-        if(host!=Host||url.path.rfind(L"/calendar/ical/",0)!=0||url.path.size()<20||url.path.substr(url.path.size()-4)!=L".ics")
-            return T(L"Googleカレンダーの「iCal形式の非公開アドレス」（https://calendar.google.com/calendar/ical/... .ics）だけを使えます。",
-                     L"Only a Google Calendar \"Secret address in iCal format\" (https://calendar.google.com/calendar/ical/... .ics) can be used.");
+        const QUrl url(QString::fromStdWString(Trim(address)), QUrl::StrictMode);
+        if(!url.isValid() || url.scheme()!="https" || url.host()!="calendar.google.com" ||
+           url.port(443)!=443 || !url.userInfo().isEmpty() || !url.path().startsWith("/calendar/ical/") ||
+           !url.path().endsWith(".ics") || url.hasQuery() || url.hasFragment())
+            return T(L"Google カレンダーの iCal 非公開アドレスを入力してください。",
+                     L"Enter Google's secret iCal address (https://calendar.google.com/calendar/ical/...ics).");
         return {};
+
     }
 
     std::vector<CalendarEvent> ReadCalendar(const std::string& ics,std::int64_t from,std::int64_t to)
@@ -374,11 +333,12 @@ namespace MikuMikuDesktopPerch
         return events;
     }
 
+#ifdef _WIN32
     std::wstring ProtectText(const std::wstring& text)
     {
         if(text.empty())return {};
         DATA_BLOB in{static_cast<DWORD>(text.size()*sizeof(wchar_t)),reinterpret_cast<BYTE*>(const_cast<wchar_t*>(text.data()))},out{};
-        if(!CryptProtectData(&in,L"MikuMikuDesktopPerch",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return {};
+        if(!CryptProtectData(&in,L"MikuMikuPerch",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return {};
         DWORD n=0;
         std::wstring base64;
         if(CryptBinaryToStringW(out.pbData,out.cbData,CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,nullptr,&n))
@@ -407,28 +367,65 @@ namespace MikuMikuDesktopPerch
         return text;
     }
 
-    CalendarFeed::~CalendarFeed(){if(worker.joinable())worker.join();}
-
-    void CalendarFeed::Fetch(const std::wstring& address,bool report)
+#else
+    // libsecret uses the desktop's Secret Service (KWallet or GNOME Keyring). Load it
+    // on demand so a desktop without a keyring can still run the rest of the planner.
+    namespace
     {
-        if(busy)return;
-        if(worker.joinable())worker.join();
-        busy=true;
-        worker=std::thread([this,address,report,notify=notify]{
-            auto* result=new CalendarResult;
-            result->report=report;
-            std::string body;
-            result->error=Get(address,body);
-            if(result->error.empty())
+        class CalendarSecret
+        {
+            QLibrary library{"secret-1", 0};
+            using SchemaNew = void *(*)(const char *, int, ...);
+            using Unref = void (*)(void *);
+            using Store = int (*)(const void *, const char *, const char *, const char *, void *, void *, ...);
+            using Lookup = char *(*)(const void *, void *, void *, ...);
+            using PasswordFree = void (*)(char *);
+            using Clear = int (*)(const void *, void *, void *, ...);
+            void *schema = nullptr;
+            Unref unref;
+            Store store;
+            Lookup lookup;
+            PasswordFree release;
+            Clear clear;
+          public:
+            CalendarSecret()
             {
-                std::tm today=Local(static_cast<std::int64_t>(std::time(nullptr)));
-                today.tm_hour=today.tm_min=today.tm_sec=0;
-                const std::int64_t from=Make(today);
-                today.tm_mday+=3;
-                result->events=ReadCalendar(body,from,Make(today));
+                const auto make = reinterpret_cast<SchemaNew>(library.resolve("secret_schema_new"));
+                unref = reinterpret_cast<Unref>(library.resolve("secret_schema_unref"));
+                store = reinterpret_cast<Store>(library.resolve("secret_password_store_sync"));
+                lookup = reinterpret_cast<Lookup>(library.resolve("secret_password_lookup_sync"));
+                release = reinterpret_cast<PasswordFree>(library.resolve("secret_password_free"));
+                clear = reinterpret_cast<Clear>(library.resolve("secret_password_clear_sync"));
+                if (make && unref && store && lookup && release && clear)
+                    schema = make("org.mikumiku.Mmp.Calendar", 0, "account", 0, nullptr);
             }
-            busy=false;
-            if(!PostMessageW(notify,FetchedMessage,reinterpret_cast<WPARAM>(result),0))delete result;
-        });
+            ~CalendarSecret() { if (schema) unref(schema); }
+            bool save(const std::wstring &text)
+            {
+                if (!schema) return false;
+                if (text.empty()) return clear(schema, nullptr, nullptr, "account", "default", nullptr) != 0;
+                return store(schema, "default", "MikuMikuPerch calendar",
+                             QString::fromStdWString(text).toUtf8().constData(), nullptr, nullptr,
+                             "account", "default", nullptr) != 0;
+            }
+            std::wstring read()
+            {
+                if (!schema) return {};
+                char *password = lookup(schema, nullptr, nullptr, "account", "default", nullptr);
+                if (!password) return {};
+                const auto text = QString::fromUtf8(password).toStdWString();
+                release(password);
+                return text;
+            }
+        };
     }
+    std::wstring ProtectText(const std::wstring &text)
+    {
+        return CalendarSecret().save(text) && !text.empty() ? L"secret-service:calendar" : L"";
+    }
+    std::wstring UnprotectText(const std::wstring &stored)
+    {
+        return stored == L"secret-service:calendar" ? CalendarSecret().read() : std::wstring{};
+    }
+#endif
 }
