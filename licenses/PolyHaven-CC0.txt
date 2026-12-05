@@ -1,6 +1,0 @@
-Golf course textures (res/golf/tex): sources from Poly Haven under CC0 1.0
-https://polyhaven.com/license
-https://creativecommons.org/publicdomain/zero/1.0/
-
-rock_wall_02 (in the clubhouses' masonry)        https://polyhaven.com/a/rock_wall_02
-kloofendal_48d_partly_cloudy_puresky (the sky)   https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky

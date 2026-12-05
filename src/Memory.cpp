@@ -1,8 +1,8 @@
 #define NOMINMAX
 #include "Memory.hpp"
 #include "Text.hpp"
-#include "Settings.hpp"
-#include <windows.h>
+#include "qt/services/CharacterData.hpp"
+#include <QDate>
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
@@ -10,30 +10,12 @@
 #include <set>
 #include <sstream>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     namespace
     {
         constexpr wchar_t Extension[]=L".memory.txt";
         constexpr std::uintmax_t MaxFileSize=1u<<20;   // a hand-edited or damaged file is not read whole
-
-        std::wstring FromUtf8(const std::string& text)
-        {
-            if(text.empty())return {};
-            const int n=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
-            std::wstring out(static_cast<size_t>(n),L'\0');
-            MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n);
-            return out;
-        }
-
-        std::string ToUtf8(const std::wstring& text)
-        {
-            if(text.empty())return {};
-            const int n=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-            std::string out(static_cast<size_t>(n),'\0');
-            WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),n,nullptr,nullptr);
-            return out;
-        }
 
         // One line, no tabs, trimmed, at most MaxLength characters.
         std::wstring Tidy(std::wstring text)
@@ -69,7 +51,7 @@ namespace MikuMikuDesktopPerch
     {
         const std::wstring file=CharacterDataFile(modelPath,L".pending.txt",!exchanges.empty());
         if(file.empty())return;
-        if(exchanges.empty()){DeleteFileW(file.c_str());return;}
+        if(exchanges.empty()){QFile::remove(QString::fromStdWString(file));return;}
         std::string data;
         for(const auto& [user,text]:exchanges)
         {
@@ -77,8 +59,7 @@ namespace MikuMikuDesktopPerch
             for(auto& c:line)if(c==L'\t'||c==L'\r'||c==L'\n')c=L' ';
             data+=(user?"U\t":"A\t")+ToUtf8(line)+"\n";
         }
-        std::ofstream out(std::filesystem::path(file),std::ios::binary|std::ios::trunc);
-        out.write(data.data(),static_cast<std::streamsize>(data.size()));
+        WriteCharacterData(file,data);
     }
 
     std::vector<std::pair<bool,std::wstring>> TakePendingExchanges(const std::wstring& modelPath)
@@ -86,26 +67,22 @@ namespace MikuMikuDesktopPerch
         std::vector<std::pair<bool,std::wstring>> out;
         const std::wstring file=CharacterDataFile(modelPath,L".pending.txt",false);
         std::error_code ec;
-        if(file.empty()||!std::filesystem::is_regular_file(file,ec))return out;
-        if(std::filesystem::file_size(file,ec)<=MaxFileSize)
+        if(file.empty()||!std::filesystem::is_regular_file(NativePath(file),ec))return out;
+        if(std::filesystem::file_size(NativePath(file),ec)<=MaxFileSize)
         {
-            std::ifstream in(std::filesystem::path(file),std::ios::binary);
+            std::ifstream in(NativePath(file),std::ios::binary);
             std::string line;
             while(std::getline(in,line)&&out.size()<48)
                 if(line.size()>2&&(line[0]=='U'||line[0]=='A')&&line[1]=='\t')
                     out.push_back({line[0]=='U',FromUtf8(line.substr(2))});
         }
-        DeleteFileW(file.c_str());
+        QFile::remove(QString::fromStdWString(file));
         return out;
     }
 
     std::wstring TodayDate()
     {
-        SYSTEMTIME now{};
-        GetLocalTime(&now);
-        wchar_t text[16]{};
-        swprintf_s(text,L"%04d-%02d-%02d",now.wYear,now.wMonth,now.wDay);
-        return text;
+        return QDate::currentDate().toString(Qt::ISODate).toStdWString();
     }
 
     void CharacterMemory::Load(const std::wstring& path)
@@ -114,8 +91,8 @@ namespace MikuMikuDesktopPerch
         entries.clear();
         const std::wstring file=CharacterDataFile(modelPath,Extension,false);
         std::error_code ec;
-        if(file.empty()||!std::filesystem::is_regular_file(file,ec)||std::filesystem::file_size(file,ec)>MaxFileSize)return;
-        std::ifstream in(std::filesystem::path(file),std::ios::binary);
+        if(file.empty()||!std::filesystem::is_regular_file(NativePath(file),ec)||std::filesystem::file_size(NativePath(file),ec)>MaxFileSize)return;
+        std::ifstream in(NativePath(file),std::ios::binary);
         std::string line;
         while(std::getline(in,line))
         {
@@ -142,14 +119,7 @@ namespace MikuMikuDesktopPerch
         std::string data;
         for(const auto& e:entries)data+=ToUtf8(e.date)+"\t"+ToUtf8(e.text)+"\n";
         // Written beside the file and moved over it, so a crash never leaves half a file.
-        const std::wstring temp=file+L".tmp";
-        {
-            std::ofstream out(std::filesystem::path(temp),std::ios::binary|std::ios::trunc);
-            if(!out)return false;
-            out.write(data.data(),static_cast<std::streamsize>(data.size()));
-            if(!out)return false;
-        }
-        return MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+        return WriteCharacterData(file,data);
     }
 
     bool CharacterMemory::Add(std::wstring text,const std::wstring& date)

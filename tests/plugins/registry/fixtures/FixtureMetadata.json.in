@@ -1,0 +1,1 @@
+{"id":"@FIXTURE_ID@","name":"Software fixture","version":"1.0.0","sdkApi":@FIXTURE_API@,"providers":["@FIXTURE_PROVIDER@"],"capabilities":["software-render","mouth"]}

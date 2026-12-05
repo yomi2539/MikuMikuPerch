@@ -3,14 +3,14 @@
 #include <set>
 #include <string>
 
-namespace MikuMikuDesktopPerch
+namespace MikuMikuPerch
 {
     // How close a character and the user have become (docs/Bond.md): points for using the
     // computer with her there, talking, clicks, finished focus rounds and to-dos, at most 30 a
     // day. The stage (how she talks) tops out after about a month; the points never stop.
     // Kept per model in characters\<name>.bond.dat, scrambled and signed so that it is not
     // edited by hand (reading the source still tells how).
-    enum class BondAction {Present,Talk,Click,Focus,Todo,Dungeon,Mahjong,Hanafuda,Othello,Gomoku,Shogi,HexWar,Blackjack,OldMaid,Poker,GinRummy,Chess,Solitaire,Forts,PageOne,BlockTower};
+    enum class BondAction {Present,Talk,Click,Focus,Todo};
 
     class Bond
     {

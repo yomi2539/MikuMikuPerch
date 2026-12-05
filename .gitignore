@@ -3,7 +3,7 @@ bin/
 obj/
 .vs/
 *.user
-
+.vscode/
 # Per-user settings written next to the exe
 *.ini
 
@@ -11,3 +11,11 @@ obj/
 # src/third_party/TgaLoader.* comes from MotionTraceEditor, which is not public, so it is kept.
 external/
 src/third_party/PMXLoader.ixx
+
+__pycache__/
+
+
+# Local host build output
+build/
+dist/
+dist-*.tar.gz
