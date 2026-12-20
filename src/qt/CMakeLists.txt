@@ -244,7 +244,11 @@ set_tests_properties(original_vmd_feet PROPERTIES FIXTURES_REQUIRED "IKModel;Ori
 
 add_executable(mmp_gait_retarget_test "${PROJECT_SOURCE_DIR}/tests/qt/GaitRetargetTests.cpp")
 target_link_libraries(mmp_gait_retarget_test PRIVATE mmp_ui)
-target_include_directories(mmp_gait_retarget_test PRIVATE "${PROJECT_SOURCE_DIR}/src/third_party/directxmath/annotations")
+if(NOT MSVC)
+  # The shim only stands in for the Windows SDK SAL header. On MSVC it would
+  # shadow the real sal.h and strip the annotations out of the UCRT headers.
+  target_include_directories(mmp_gait_retarget_test PRIVATE "${PROJECT_SOURCE_DIR}/src/third_party/directxmath/annotations")
+endif()
 add_test(NAME humanoid_gait COMMAND mmp_gait_retarget_test "${CMAKE_CURRENT_BINARY_DIR}/ik-fixture/mascot.pmx")
 set_tests_properties(humanoid_gait PROPERTIES FIXTURES_REQUIRED IKModel ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
