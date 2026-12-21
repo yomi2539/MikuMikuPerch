@@ -17,7 +17,10 @@ $run = Join-Path $Workspace 'mmp-run'
 $fixture = Join-Path $Workspace 'mmp-fixture'
 
 $vcpkg = Split-Path (Get-Command vcpkg).Source
-cmake -S $repo -B $build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DMMP_BUILD_QT=ON "-DCMAKE_PREFIX_PATH=$QtRoot"
+# The Windows package intentionally uses the transparent-picture fallback for
+# visits: the static vcpkg FFmpeg package does not link cleanly into the host,
+# so building it only costs CI time and ships no usable H.264 codec.
+cmake -S $repo -B $build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DMMP_BUILD_QT=ON -DMMP_VISIT_VIDEO=OFF "-DCMAKE_PREFIX_PATH=$QtRoot"
 cmake --build $build --config Release --parallel 4
 cmake --install $build --prefix $stage --config Release
 
@@ -40,7 +43,7 @@ $notices = New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')
 Copy-Item $QtLicenses -Recurse -Destination (Join-Path $notices.FullName 'Qt')
 Copy-Item (Join-Path $repo 'LICENSE') -Destination (Join-Path $notices.FullName 'Mmp-LICENSE.txt')
 Copy-Item (Join-Path $repo 'licenses/Original-Qt-dependencies.md') -Destination $notices.FullName
-foreach ($dependency in 'openssl','ffmpeg','x264','zlib') {
+foreach ($dependency in 'openssl','zlib') {
     $copyright = Join-Path $vcpkg "installed/x64-windows-static-md/share/$dependency/copyright"
     if (!(Test-Path -LiteralPath $copyright -PathType Leaf)) {
         throw "Missing static dependency license notice: $dependency"
