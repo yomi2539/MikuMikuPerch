@@ -18,7 +18,7 @@ $fixture = Join-Path $Workspace 'mmp-fixture'
 
 $vcpkg = Split-Path (Get-Command vcpkg).Source
 # Native H.264 visits link the static vcpkg FFmpeg (avcodec/avutil + x264).
-cmake -S $repo -B $build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DMMP_BUILD_QT=ON -DMMP_VISIT_VIDEO=ON "-DCMAKE_PREFIX_PATH=$QtRoot"
+cmake -S $repo -B $build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DCMAKE_BUILD_TYPE=Release -DMMP_BUILD_QT=ON -DMMP_VISIT_VIDEO=ON "-DCMAKE_PREFIX_PATH=$QtRoot"
 if (!(Select-String -Path (Join-Path $build 'CMakeCache.txt') -Pattern '^MMP_FFMPEG_USABLE:INTERNAL=1$' -Quiet)) {
     $configureLog = Join-Path $build 'CMakeFiles/CMakeConfigureLog.yaml'
     if (Test-Path $configureLog) { Get-Content $configureLog -Tail 200 }

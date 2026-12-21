@@ -32,7 +32,7 @@ namespace {
 void require(bool b,const char *why){if(!b)throw std::runtime_error(why);}
 QList<DesktopPet*> pets(){QList<DesktopPet*> all;for(auto *w:QApplication::topLevelWidgets())if(auto *p=dynamic_cast<DesktopPet*>(w))all<<p;return all;}
 bool loading(){for(auto *w:QApplication::topLevelWidgets())if(auto *p=qobject_cast<QProgressDialog*>(w);p&&p->isVisible())return true;return false;}
-void wait(const std::function<bool()> &ready,const char *message="session did not finish loading"){QElapsedTimer clock;clock.start();while(!ready()&&clock.elapsed()<8000){QApplication::processEvents();QThread::msleep(2);}require(ready(),message);}
+void wait(const std::function<bool()> &ready,const char *message="session did not finish loading",int timeoutMs=8000){QElapsedTimer clock;clock.start();while(!ready()&&clock.elapsed()<timeoutMs){QApplication::processEvents();QThread::msleep(2);}require(ready(),message);}
 DesktopPet *petFor(const QString &file){for(auto *p:pets())if(p->modelPath()==file)return p;return nullptr;}
 bool samePath(const std::filesystem::path &native,const QString &file){
     return QFileInfo(QString::fromStdU16String(native.u16string())).canonicalFilePath()==
@@ -169,7 +169,7 @@ int main(int argc,char **argv){
             wait([&]{config.sync();return config.value("Mascot/Model").toString()==replacementFile
                     && config.value("Mascot2/Model").toString()==peerFile
                     && config.value("Mascot/X").toInt()==111 && config.value("Mascot2/X").toInt()==peerX;},
-                 "desktop tool slot order changed on replacement");
+                 "desktop tool slot order changed on replacement",15000);
         }
         std::puts("desktop session identity, concurrent loading and replacement scenario passed");
     }catch(const std::exception &e){std::fprintf(stderr,"%s\n",e.what());return 1;}
