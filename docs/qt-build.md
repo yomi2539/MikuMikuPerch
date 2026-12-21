@@ -7,7 +7,7 @@ Install a C++20 toolchain, CMake 3.24 or newer, Qt 6.8 LTS or newer (Widgets, Co
 On Debian or Ubuntu, install the development packages before configuring the project. Distro Qt packages must provide Qt 6.8 or newer; otherwise install a Qt SDK and pass `-DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64` to CMake. Independent plugins must use the same Qt installation and compiler as the host.
 
 ```sh
-sudo apt install build-essential cmake qt6-base-dev qt6-multimedia-dev libglm-dev libbullet-dev libxcb1-dev libssl-dev zlib1g-dev libavcodec-dev libavutil-dev
+sudo apt install build-essential cmake pkg-config qt6-base-dev qt6-multimedia-dev libglm-dev libbullet-dev libxcb1-dev libssl-dev zlib1g-dev libavcodec-dev libavutil-dev
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release --parallel 4
 cmake --install build/release --prefix "$PWD/dist"
