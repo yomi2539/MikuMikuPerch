@@ -89,7 +89,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-x64-windows-static-md-v1
+          key: vcpkg-archives-${{ runner.os }}-x64-windows-static-md-v2
           restore-keys: |
             vcpkg-archives-${{ runner.os }}-x64-windows-static-md-
       - name: Prepare the portable PMX physics libraries
@@ -98,7 +98,7 @@ jobs:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-archives
         run: |
           New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          vcpkg install glm:x64-windows-static-md bullet3:x64-windows-static-md openssl:x64-windows-static-md zlib:x64-windows-static-md
+          vcpkg install glm:x64-windows-static-md bullet3:x64-windows-static-md openssl:x64-windows-static-md zlib:x64-windows-static-md "ffmpeg[core,avcodec,x264]:x64-windows-static-md"
       - name: Build, deploy and test the Windows package
         shell: pwsh
         run: |
