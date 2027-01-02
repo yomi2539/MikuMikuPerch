@@ -131,6 +131,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: MikuMikuPerch-linux
@@ -144,6 +147,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          if previous_tag="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null)"; then
+            git log --format='- %s' "${previous_tag}..${GITHUB_REF_NAME}" > release-notes.md
+          else
+            echo "No previous tag found; generating notes from all commits up to ${GITHUB_REF_NAME}."
+            git log --format='- %s' "${GITHUB_REF_NAME}" > release-notes.md
+          fi
           mv release-assets/MikuMikuPerch-linux-x86_64.tar.gz "release-assets/MikuMikuPerch-${version}-linux-x86_64.tar.gz"
           mv release-assets/MikuMikuPerch-windows-x86_64.zip "release-assets/MikuMikuPerch-${version}-windows-x86_64.zip"
           gh release create "${{ github.ref_name }}" \
@@ -151,4 +160,4 @@ jobs:
             "release-assets/MikuMikuPerch-${version}-windows-x86_64.zip" \
             --repo "${{ github.repository }}" \
             --title "${{ github.ref_name }}" \
-            --generate-notes
+            --notes-file release-notes.md

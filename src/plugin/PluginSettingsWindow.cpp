@@ -1,26 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "PluginSettingsWindow.hpp"
+#include "PluginArchive.hpp"
 #include "PluginManager.hpp"
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMimeData>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTableWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 namespace mmp::plugins {
 namespace {
 QString pluginIdAt(QTableWidget*table,int row){
  auto*item=table->item(row,0);return item?item->data(Qt::UserRole).toString():QString{};
 }
+QString pluginArchiveFromMimeData(const QMimeData*mimeData){
+ if(!mimeData||!mimeData->hasUrls()||mimeData->urls().size()!=1)return{};
+ const auto url=mimeData->urls().constFirst();
+ if(!url.isLocalFile())return{};
+ const auto path=url.toLocalFile();
+ return isPluginArchivePath(path)?path:QString{};
+}
 }
 PluginSettingsWindow::PluginSettingsWindow(PluginManager&manager,QWidget*parent):QWidget(parent),manager_(&manager){
- setWindowTitle(tr("Plugins"));resize(780,420);
+ setWindowTitle(tr("Plugins"));resize(780,420);setAcceptDrops(true);
  auto*layout=new QVBoxLayout(this);
  auto*notice=new QLabel(tr("Enable or disable plugins for the next application startup. Right-click an entry to remove the plugin."),this);notice->setWordWrap(true);layout->addWidget(notice);
+ dropHint_=new QLabel(tr("Drop a plugin package anywhere in this window to import it."),this);dropHint_->setWordWrap(true);layout->addWidget(dropHint_);
  table_=new QTableWidget(this);table_->setColumnCount(6);
  table_->setHorizontalHeaderLabels({tr("Enabled"),tr("Name"),tr("Version"),tr("Path"),tr("Status"),tr("Error")});
  table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setStretchLastSection(true);
@@ -36,11 +51,8 @@ PluginSettingsWindow::PluginSettingsWindow(PluginManager&manager,QWidget*parent)
  });
  connect(import,&QPushButton::clicked,this,[this]{
   const auto archive=QFileDialog::getOpenFileName(this,tr("Import plugin"),{},
-   tr("Plugin package (*.zip *.tar *.tar.gz *.tgz)"));
-  if(archive.isEmpty())return;
-  QString error;
-  if(!manager_->installPlugin(archive,&error))
-   QMessageBox::warning(this,tr("Plugins"),tr("Cannot import plugin: %1").arg(error));
+   tr("Plugin package(*.zip *.tar *.tar.gz *.tgz)"));
+  if(!archive.isEmpty())importPluginArchive(archive);
  });
  connect(table_,&QTableWidget::customContextMenuRequested,this,[this](const QPoint&position){
   const auto index=table_->indexAt(position);if(!index.isValid())return;
@@ -57,6 +69,37 @@ PluginSettingsWindow::PluginSettingsWindow(PluginManager&manager,QWidget*parent)
   if(!manager_->removePlugin(id,&error))
    QMessageBox::warning(this,tr("Plugins"),tr("Cannot remove plugin: %1").arg(error));
  });
+}
+void PluginSettingsWindow::dragEnterEvent(QDragEnterEvent*event){
+ if(pluginArchiveFromMimeData(event->mimeData()).isEmpty()){event->ignore();return;}
+ dropHint_->setText(tr("Release to import the plugin package."));
+ event->acceptProposedAction();
+}
+void PluginSettingsWindow::dragLeaveEvent(QDragLeaveEvent*event){
+ resetDropHint();
+ event->accept();
+}
+void PluginSettingsWindow::dragMoveEvent(QDragMoveEvent*event){
+ if(pluginArchiveFromMimeData(event->mimeData()).isEmpty()){event->ignore();return;}
+ event->acceptProposedAction();
+}
+void PluginSettingsWindow::dropEvent(QDropEvent*event){
+ const auto archive=pluginArchiveFromMimeData(event->mimeData());
+ resetDropHint();
+ if(archive.isEmpty()){event->ignore();return;}
+ importPluginArchive(archive);
+ event->acceptProposedAction();
+}
+void PluginSettingsWindow::importPluginArchive(const QString&archive){
+ if(!manager_)return;
+ QString error;bool restartRequired=false;
+ if(!manager_->installPlugin(archive,&error,&restartRequired))
+  QMessageBox::warning(this,tr("Plugins"),tr("Cannot import plugin: %1").arg(error));
+ else if(restartRequired)
+  QMessageBox::information(this,tr("Plugins"),tr("Plugin replaced. Restart MikuMikuPerch for the new version to take effect."));
+}
+void PluginSettingsWindow::resetDropHint(){
+ dropHint_->setText(tr("Drop a plugin package anywhere in this window to import it."));
 }
 void PluginSettingsWindow::refresh(){
  if(!manager_)return;

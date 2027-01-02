@@ -39,6 +39,8 @@ MMD 自阴影	MMD self-shadows	MMD セルフシャドウ
 角色	Characters	キャラクター
 插件	Plugins	プラグイン
 插件将在下次启动应用时启用或停用。右键点击条目可移除插件。	Enable or disable plugins for the next application startup. Right-click an entry to remove the plugin.	プラグインの有効・無効は次回起動時に反映されます。右クリックでプラグインを削除できます。
+将插件包拖到此窗口任意位置即可导入。	Drop a plugin package anywhere in this window to import it.	プラグインパッケージをこのウィンドウ内にドロップしてインポートできます。
+释放以导入插件包。	Release to import the plugin package.	ドロップしてプラグインパッケージをインポートします。
 启用	Enabled	有効
 名称	Name	名前
 版本	Version	バージョン
@@ -318,10 +320,11 @@ R"MMP(
 插件…	Plugins…	プラグイン…
 导入插件…	Import plugin…	プラグインをインポート…
 导入插件	Import plugin	プラグインをインポート
-插件包（*.zip *.tar *.tar.gz *.tgz）	Plugin package (*.zip *.tar *.tar.gz *.tgz)	プラグインパッケージ（*.zip *.tar *.tar.gz *.tgz）
+插件包(*.zip *.tar *.tar.gz *.tgz)	Plugin package(*.zip *.tar *.tar.gz *.tgz)	プラグインパッケージ(*.zip *.tar *.tar.gz *.tgz)
 移除插件	Remove plugin	プラグインを削除
 移除插件“%1”？其文件和数据将被删除。	Remove plugin "%1"? Its files and data will be deleted.	プラグイン「%1」を削除しますか？ファイルとデータが削除されます。
 无法导入插件：%1	Cannot import plugin: %1	プラグインをインポートできません：%1
+插件已替换。重启 MikuMikuPerch 后新版本生效。	Plugin replaced. Restart MikuMikuPerch for the new version to take effect.	プラグインを置き換えました。新しいバージョンを反映するには MikuMikuPerch を再起動してください。
 无法移除插件：%1	Cannot remove plugin: %1	プラグインを削除できません：%1
 )MMP",
 R"MMP(

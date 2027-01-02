@@ -357,22 +357,45 @@ void PluginManager::setEnabled(QString pluginId,bool enabled){
  Q_EMIT recordsChanged();
 }
 namespace {
-bool copyPluginTree(const QString&source,const QString&destination,QString*error){
+bool copyPluginTree(const QString&source,const QString&destination,QString*error,bool overwrite=false){
  const QDir from(source),to(destination);
  if(!QDir().mkpath(destination)){if(error)*error=QStringLiteral("cannot create %1").arg(destination);return false;}
  for(const auto&info:from.entryInfoList(QDir::Dirs|QDir::Files|QDir::NoDotAndDotDot,QDir::Name)){
   const auto target=to.filePath(info.fileName());
   if(info.isDir()){
-   if(!copyPluginTree(info.absoluteFilePath(),target,error))return false;
-  }else if(!QFile::copy(info.absoluteFilePath(),target)){
-   if(error)*error=QStringLiteral("cannot copy %1").arg(info.fileName());return false;
+   if(!copyPluginTree(info.absoluteFilePath(),target,error,overwrite))return false;
+  }else{
+   const QFileInfo existing(target);
+   if(existing.exists()&&(existing.isDir()||!overwrite||!QFile::remove(target))){
+    if(error)*error=QStringLiteral("cannot copy %1").arg(info.fileName());return false;
+   }
+   if(!QFile::copy(info.absoluteFilePath(),target)){
+    if(error)*error=QStringLiteral("cannot copy %1").arg(info.fileName());return false;
+   }
   }
  }
  return true;
 }
+bool readPluginId(const QString&directory,QString*id,QString*error){
+ QFile manifest(QDir(directory).filePath("plugin.json"));
+ if(!manifest.open(QIODevice::ReadOnly)){
+  if(error)*error=QStringLiteral("the archive root must contain plugin.json");return false;
+ }
+ QJsonParseError parseError;
+ const auto document=QJsonDocument::fromJson(manifest.readAll(),&parseError);
+ if(parseError.error!=QJsonParseError::NoError||!document.isObject()){
+  if(error)*error=QStringLiteral("invalid plugin.json: ")+parseError.errorString();return false;
+ }
+ const auto value=document.object().value("id").toString();
+ if(!validId(value)){
+  if(error)*error=QStringLiteral("invalid plugin ID in plugin.json");return false;
+ }
+ if(id)*id=value;
+ return true;
 }
-bool PluginManager::installPlugin(const QString &source,QString *error){
- QString packageDir,name;
+}
+bool PluginManager::installPlugin(const QString &source,QString *error,bool *restartRequired){
+ if(restartRequired)*restartRequired=false;
  QTemporaryDir unpacked;
  const QFileInfo info(source);
  if(!info.isFile()||!isPluginArchivePath(source)){
@@ -380,20 +403,41 @@ bool PluginManager::installPlugin(const QString &source,QString *error){
  }
  if(!unpacked.isValid()){if(error)*error=QStringLiteral("cannot create a temporary directory");return false;}
  if(!extractPluginArchive(source,unpacked.path(),error))return false;
- if(!QFileInfo::exists(QDir(unpacked.path()).filePath("plugin.json"))){
-  if(error)*error=QStringLiteral("the archive root must contain plugin.json");return false;
+ QString pluginId;
+ if(!readPluginId(unpacked.path(),&pluginId,error))return false;
+ const QString root=QDir(impl_->host.dataDirectory()).filePath("plugins");
+ if(!QDir().mkpath(root)){if(error)*error=QStringLiteral("cannot create the plugin directory");return false;}
+ const QString target=QDir(root).filePath(pluginId);
+ const bool targetIsPackage=QFileInfo::exists(QDir(target).filePath("plugin.json"));
+ PluginRecord previous;
+ const bool replacing=impl_->recordFor(pluginId,&previous)||targetIsPackage;
+ QTemporaryDir staging(QDir(root).filePath(".mmp-install-XXXXXX"));
+ if(!staging.isValid()){if(error)*error=QStringLiteral("cannot create a temporary directory");return false;}
+ if(!copyPluginTree(unpacked.path(),staging.path(),error))return false;
+ QTemporaryDir backup(QDir(root).filePath(".mmp-backup-XXXXXX"));
+ QString backupPath;
+ if(targetIsPackage){
+  if(!backup.isValid()){if(error)*error=QStringLiteral("cannot create a temporary directory");return false;}
+  backupPath=QDir(backup.path()).filePath(pluginId);
+  if(!QDir().rename(target,backupPath)){
+   if(error)*error=QStringLiteral("cannot replace plugin package %1").arg(target);return false;
+  }
  }
- packageDir=unpacked.path();
- name=info.baseName();
- if(name.toLower().endsWith(".tar"))name.chop(4);
- if(name.isEmpty()||name=="."||name==".."||name.contains('/')||name.contains('\\')){
-  if(error)*error=QStringLiteral("invalid plugin folder name");return false;
+ bool installed=false;
+ if(QFileInfo::exists(target)){
+  installed=copyPluginTree(staging.path(),target,error,true);
+ }else{
+  installed=QDir().rename(staging.path(),target);
+  if(!installed&&error)*error=QStringLiteral("cannot install plugin package %1").arg(target);
  }
- QString root=QDir(impl_->host.dataDirectory()).filePath("plugins");
- QDir().mkpath(root);
- QString target=QDir(root).filePath(name);
- for(int suffix=1;QFileInfo::exists(target);++suffix)target=QDir(root).filePath(name+"-"+QString::number(suffix));
- if(!copyPluginTree(packageDir,target,error))return false;
+ if(!installed){
+  if(!backupPath.isEmpty())QDir().rename(backupPath,target);
+  return false;
+ }
+ if(replacing){
+  if(restartRequired)*restartRequired=true;
+  return true;
+ }
  discover({root});
  return true;
 }

@@ -3,8 +3,12 @@
 #include "plugin/PluginSettingsWindow.hpp"
 #include <mmp/sdk/Plugin.hpp>
 #include <QApplication>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QDir>
 #include <QFile>
+#include <QMimeData>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMenu>
@@ -13,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QUrl>
 #include <future>
 #include <cstring>
 #include <zlib.h>
@@ -213,10 +218,12 @@ class RegistryTests final : public QObject {
   PluginManager manager(host);manager.discover({temporary.path()+"/missing"});
   QString error;QVERIFY2(manager.installPlugin(tar,&error),qPrintable(error));
   QVERIFY(record(manager,"fixture.good").loaded);QVERIFY(manager.fileFilters().contains("*.soft2d"));
-  QVERIFY(QFileInfo::exists(temporary.path()+"/data/plugins/bundle/plugin.json"));
+  QVERIFY(QFileInfo::exists(temporary.path()+"/data/plugins/fixture.good/plugin.json"));
+  QVERIFY(!QFileInfo::exists(temporary.path()+"/data/plugins/bundle"));
   QVERIFY(manager.removePlugin("fixture.good",&error));
   QVERIFY2(manager.installPlugin(tgz,&error),qPrintable(error));
   QVERIFY(record(manager,"fixture.good").loaded);
+  QVERIFY(QFileInfo::exists(temporary.path()+"/data/plugins/fixture.good/plugin.json"));
   QVERIFY(manager.removePlugin("fixture.good",&error));
   QVERIFY(!manager.installPlugin(empty,&error));QVERIFY(error.contains("plugin.json"));
  }
@@ -226,17 +233,64 @@ class RegistryTests final : public QObject {
   PluginManager manager(host);manager.discover({temporary.path()+"/missing"});
   QString error;QVERIFY2(manager.installPlugin(archive,&error),qPrintable(error));
   QVERIFY(record(manager,"fixture.good").loaded);QVERIFY(manager.fileFilters().contains("*.soft2d"));
-  QVERIFY(QFileInfo::exists(temporary.path()+"/data/plugins/plugin-import/plugin.json"));
+  QVERIFY(QFileInfo::exists(temporary.path()+"/data/plugins/fixture.good/plugin.json"));
+  QVERIFY(!QFileInfo::exists(temporary.path()+"/data/plugins/plugin-import"));
   QVERIFY(manager.removePlugin("fixture.good",&error));
   QVERIFY(record(manager,"fixture.good").id.isEmpty());QVERIFY(!manager.fileFilters().contains("*.soft2d"));
-  QVERIFY(!QFileInfo::exists(temporary.path()+"/data/plugins/plugin-import"));QVERIFY(QFileInfo::exists(source+"/plugin.json"));
+  QVERIFY(!QFileInfo::exists(temporary.path()+"/data/plugins/fixture.good"));QVERIFY(QFileInfo::exists(source+"/plugin.json"));
   QString invokeError;QVERIFY(!manager.load(QUrl::fromLocalFile("/model.soft2d"),{},&invokeError));
   QVERIFY(!manager.installPlugin(temporary.path(),&error));
+ }
+ void runtimeImportReplacesSameIdAndRequiresRestart(){
+  QTemporaryDir temporary;TestHost host(temporary.path());const auto plugins=temporary.path()+"/data/plugins";
+  const auto sourceV1=package(temporary.path()+"/src-v1","software_plugin","first-1.0");writeFile(sourceV1+"/old.txt","old");
+  const auto archiveV1=temporary.path()+"/mmp-plugin-1.0.tar";writeFile(archiveV1,tarArchive(sourceV1));
+  PluginManager manager(host);manager.discover({temporary.path()+"/missing"});
+  QString error;bool restart=true;QVERIFY2(manager.installPlugin(archiveV1,&error,&restart),qPrintable(error));
+  QVERIFY(!restart);QVERIFY(record(manager,"fixture.good").loaded);
+  QVERIFY(QFileInfo::exists(plugins+"/fixture.good/old.txt"));QVERIFY(!QFileInfo::exists(plugins+"/mmp-plugin-1.0"));
+  const auto sourceV2=package(temporary.path()+"/src-v2","software_plugin","second-2.0");writeFile(sourceV2+"/new.txt","new");
+  const auto archiveV2=temporary.path()+"/other-name-2.0.tar";writeFile(archiveV2,tarArchive(sourceV2));
+  QVERIFY2(manager.installPlugin(archiveV2,&error,&restart),qPrintable(error));
+  QVERIFY(restart);QCOMPARE(manager.records().size(),1);QVERIFY(record(manager,"fixture.good").loaded);
+  QVERIFY(QFileInfo::exists(plugins+"/fixture.good/plugin.json"));
+  QVERIFY(QFileInfo::exists(plugins+"/fixture.good/new.txt"));QVERIFY(!QFileInfo::exists(plugins+"/fixture.good/old.txt"));
+  QVERIFY(!QFileInfo::exists(plugins+"/other-name-2.0"));
+  PluginManager restarted(host);restarted.discover({plugins});
+  const auto updated=record(restarted,"fixture.good");QVERIFY2(updated.loaded,qPrintable(updated.error));
+  QVERIFY(updated.path.contains("/fixture.good/"));
+ }
+ void installLeavesOtherDirectoriesUntouched(){
+  QTemporaryDir temporary;TestHost host(temporary.path());const auto plugins=temporary.path()+"/data/plugins";
+  const auto legacy=package(temporary.path()+"/data/plugins","software_plugin","mmp-sekai-1");
+  PluginManager manager(host);manager.discover({plugins});
+  QVERIFY(record(manager,"fixture.good").loaded);
+  const auto scopedData=plugins+"/fixture.good";writeFile(scopedData+"/state.dat","keep");
+  const auto source=package(temporary.path()+"/src","software_plugin","new-version");writeFile(source+"/new.txt","new");
+  const auto archive=temporary.path()+"/mmp-sekai-2.0.tar";writeFile(archive,tarArchive(source));
+  QString error;bool restart=false;QVERIFY2(manager.installPlugin(archive,&error,&restart),qPrintable(error));
+  QVERIFY(restart);QVERIFY(QFileInfo::exists(legacy+"/plugin.json"));
+  QVERIFY(QFileInfo::exists(scopedData+"/plugin.json"));QVERIFY(QFileInfo::exists(scopedData+"/new.txt"));
+  QVERIFY(QFileInfo::exists(scopedData+"/state.dat"));
  }
  void pluginDirectoriesAreScoped(){
   QTemporaryDir temporary;TestHost host(temporary.path());package(temporary.path()+"/plugins","software_plugin","fixture.good");PluginManager manager(host);manager.discover({temporary.path()+"/plugins"});
   QVERIFY(QFileInfo(host.configurationDirectory()+"/plugins/fixture.good").isDir());QVERIFY(QFileInfo(host.dataDirectory()+"/plugins/fixture.good").isDir());
   PluginSettingsWindow settings(manager);auto*table=settings.findChild<QTableWidget*>();QVERIFY(table);QCOMPARE(table->rowCount(),1);
+ }
+ void pluginWindowImportsDroppedArchive(){
+  QTemporaryDir temporary;TestHost host(temporary.path());const auto source=package(temporary.path()+"/drop-src","software_plugin","fixture.good");
+  const auto archive=temporary.path()+"/drop-plugin.tar";writeFile(archive,tarArchive(source));
+  PluginManager manager(host);manager.discover({temporary.path()+"/missing"});PluginSettingsWindow settings(manager);
+  QMimeData mimeData;mimeData.setUrls({QUrl::fromLocalFile(archive)});
+  QDragEnterEvent enter(QPoint(10,10),Qt::CopyAction,&mimeData,Qt::LeftButton,Qt::NoModifier);
+  QApplication::sendEvent(&settings,&enter);QVERIFY(enter.isAccepted());
+  QDragMoveEvent move(QPoint(10,10),Qt::CopyAction,&mimeData,Qt::LeftButton,Qt::NoModifier);
+  QApplication::sendEvent(&settings,&move);QVERIFY(move.isAccepted());
+  QDropEvent drop(QPointF(10,10),Qt::CopyAction,&mimeData,Qt::LeftButton,Qt::NoModifier);
+  QApplication::sendEvent(&settings,&drop);QVERIFY(drop.isAccepted());
+  QVERIFY(record(manager,"fixture.good").loaded);
+  QVERIFY(manager.removePlugin("fixture.good"));
  }
 };
 QTEST_MAIN(RegistryTests)

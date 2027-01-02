@@ -27,10 +27,12 @@ class PluginManager final : public QObject {
  bool invoke(QString qualifiedCommand,mmp::sdk::AvatarRef avatar={});
  // Changes apply to discovery in the next manager/startup, without unloading.
  void setEnabled(QString pluginId,bool);
- // Extracts a .zip/.tar/.tar.gz plugin archive into the user plugins
- // directory and discovers it immediately. The archive root must contain
- // plugin.json. Returns false with *error on failure.
- bool installPlugin(const QString &archivePath,QString *error=nullptr);
+ // Extracts a .zip/.tar/.tar.gz plugin archive into the user plugins/<id>
+ // directory. Replacing an existing plugin leaves the running instance alone,
+ // sets *restartRequired and takes effect on the next startup; a new plugin is
+ // discovered immediately. The archive root must contain plugin.json.
+ // Returns false with *error on failure.
+ bool installPlugin(const QString &archivePath,QString *error=nullptr,bool *restartRequired=nullptr);
  // Deletes the plugin package and its scoped directories, then unregisters
  // its providers and commands. Already loaded avatars keep their leases.
  bool removePlugin(const QString &pluginId,QString *error=nullptr);

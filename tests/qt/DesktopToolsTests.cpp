@@ -235,11 +235,14 @@ int main(int argc, char **argv)
         const std::pair<const char *, const char *> pluginTranslations[] = {
             {"Plugins", "插件"},
             {"Enable or disable plugins for the next application startup. Right-click an entry to remove the plugin.", "插件将在下次启动应用时启用或停用。右键点击条目可移除插件。"},
+            {"Drop a plugin package anywhere in this window to import it.", "将插件包拖到此窗口任意位置即可导入。"},
+            {"Release to import the plugin package.", "释放以导入插件包。"},
             {"Enabled", "启用"}, {"Name", "名称"}, {"Version", "版本"}, {"Path", "路径"},
             {"Status", "状态"}, {"Error", "错误"},
             {"Import plugin…", "导入插件…"}, {"Remove plugin", "移除插件"},
             {"Loaded", "已加载"}, {"Unavailable", "不可用"}, {"Not loaded", "未加载"},
-            {"Disabled", "已禁用"}};
+            {"Disabled", "已禁用"},
+            {"Plugin replaced. Restart MikuMikuPerch for the new version to take effect.", "插件已替换。重启 MikuMikuPerch 后新版本生效。"}};
         for (const auto &[source, translated] : pluginTranslations)
             require(QCoreApplication::translate("PluginSettingsWindow", source) == translated,
                     "plugin page lacks Chinese translation");
